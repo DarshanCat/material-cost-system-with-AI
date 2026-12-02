@@ -1,0 +1,104 @@
+/* OMS Rejections screen. Scoped with the omsrej- prefix so nothing else in MMS is affected. */
+.omsrej-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.omsrej-stat {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--border-dark);
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+  box-shadow: var(--shadow-sm);
+}
+.omsrej-stat--amber { border-left-color: #f59e0b; }
+.omsrej-stat--green { border-left-color: #10b981; }
+.omsrej-stat--blue { border-left-color: #3b82f6; }
+.omsrej-stat--red { border-left-color: #ef4444; }
+.omsrej-stat__label { font-size: 12px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--text-muted); }
+.omsrej-stat__value { font-size: 30px; font-weight: 700; line-height: 1.15; color: var(--text-main); margin-top: 2px; }
+.omsrej-stat--amber .omsrej-stat__value { color: #d97706; }
+.omsrej-stat--green .omsrej-stat__value { color: #059669; }
+.omsrej-stat--red .omsrej-stat__value { color: #dc2626; }
+.omsrej-stat__hint { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+.omsrej-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.omsrej-search { position: relative; flex: 1 1 280px; max-width: 420px; }
+.omsrej-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); }
+.omsrej-search input {
+  width: 100%; padding: 8px 12px 8px 34px; font-size: 14px;
+  border: 1px solid var(--border-dark); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-main);
+}
+.omsrej-search input:focus { outline: 2px solid var(--color-primary); outline-offset: -1px; border-color: transparent; }
+.omsrej-pills { display: inline-flex; background: #e2e8f0; border-radius: var(--radius-md); padding: 3px; gap: 2px; }
+.omsrej-pill {
+  border: none; background: transparent; padding: 6px 14px; font-size: 13px; font-weight: 600; color: var(--text-muted);
+  border-radius: var(--radius-sm); cursor: pointer;
+}
+.omsrej-pill:hover { color: var(--text-main); }
+.omsrej-pill--on { background: var(--bg-surface); color: var(--text-main); box-shadow: var(--shadow-sm); }
+
+.omsrej-table th { white-space: nowrap; }
+.omsrej-table td { vertical-align: top; }
+.omsrej-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.omsrej-main { font-weight: 600; color: var(--text-main); }
+.omsrej-sub { display: block; font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.omsrej-empty { text-align: center; padding: 36px 12px !important; color: var(--text-muted); }
+
+.omsrej-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.omsrej-chip--amber { background: #fef3c7; color: #92400e; }
+.omsrej-chip--green { background: #d1fae5; color: #065f46; }
+.omsrej-grn { font-family: var(--font-mono); font-size: 12px; font-weight: 600; background: #f1f5f9; border: 1px solid var(--border-color); border-radius: 4px; padding: 1px 6px; }
+.omsrej-ok { color: #059669; font-size: 12px; font-weight: 600; }
+.omsrej-bad { color: #dc2626; font-size: 12px; font-weight: 600; }
+.omsrej-short { color: #dc2626; font-weight: 600; }
+
+.omsrej-banner { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--radius-md); font-size: 14px; margin-bottom: 12px; }
+.omsrej-banner--ok { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+.omsrej-banner--err { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+.omsrej-banner button { margin-left: auto; background: none; border: none; cursor: pointer; color: inherit; display: inline-flex; }
+
+/* GRN dialog: built on the shared .modal-content / .modal-header / .modal-body / .modal-footer so spacing matches the rest of MMS */
+.omsrej-modal { max-width: 580px; }
+.omsrej-modal .modal-header { align-items: center; background: #f8fafc; }
+.omsrej-modal .modal-title { margin-top: 0; }
+.omsrej-modal-sub { margin: 2px 0 0; font-size: 13px; color: var(--text-muted); }
+.omsrej-modal .modal-body { padding: 20px 24px 8px; }
+.omsrej-facts {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+  margin: 0 0 20px; padding: 14px 16px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-lg);
+}
+.omsrej-facts dt { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); }
+.omsrej-facts dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; color: var(--text-main); overflow-wrap: anywhere; }
+.omsrej-facts small { display: block; font-size: 11px; color: var(--text-muted); margin-top: 1px; overflow-wrap: anywhere; }
+.omsrej-facts__key dd { color: #b45309; font-size: 16px; }
+.omsrej-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.omsrej-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+.omsrej-field label { font-size: 13px; font-weight: 600; color: var(--text-main); }
+.omsrej-field .req { color: #dc2626; }
+.omsrej-field .opt { font-weight: 400; color: var(--text-muted); }
+.omsrej-field small { font-size: 12px; color: var(--text-muted); }
+.omsrej-field textarea, .omsrej-input input {
+  width: 100%; padding: 10px 12px; font-size: 15px; font-family: inherit;
+  border: 1px solid var(--border-dark); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-main);
+}
+.omsrej-field textarea { resize: vertical; min-height: 76px; }
+.omsrej-input { position: relative; }
+.omsrej-input input { padding-right: 44px; font-variant-numeric: tabular-nums; }
+.omsrej-input__unit { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 13px; font-weight: 600; color: var(--text-muted); pointer-events: none; }
+.omsrej-field textarea:focus, .omsrej-input input:focus { outline: 2px solid var(--color-primary); outline-offset: -1px; border-color: transparent; }
+.omsrej-match { font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: var(--radius-md); margin: -4px 0 16px; }
+.omsrej-match--ok { background: #d1fae5; color: #065f46; }
+.omsrej-match--diff { background: #fef3c7; color: #92400e; }
+.omsrej-note { font-size: 12px; color: var(--text-muted); margin: 0 0 12px; }
+.omsrej-modal .omsrej-banner { margin: 0 0 12px; }
+.omsrej-modal .modal-footer { margin-top: 8px; }
+
+@media (max-width: 640px) {
+  .omsrej-fields { grid-template-columns: 1fr; }
+  .omsrej-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .omsrej-pills { width: 100%; }
+  .omsrej-pill { flex: 1; padding: 6px 8px; }
+}

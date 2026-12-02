@@ -43,6 +43,7 @@ PUBLIC_ROUTES = {
     ("GET", "/api/v1/auth/status"),
     ("POST", "/api/v1/auth/dev-login"),  # development provider only; loopback-restricted, 404 otherwise
     ("POST", "/api/v1/auth/login"),      # public sign-in endpoint; fails closed (501) until provider configured
+    ("POST", "/api/v1/oms-notices"),     # OMS service account only (Google ID token); fails closed (503) until configured
 }
 
 # Any authenticated user (no specific permission).
@@ -65,6 +66,9 @@ ROUTE_PERMISSIONS: dict[tuple[str, str], Permission | None] = {
     ("POST", "/api/v1/users/{user_id}/enable"): P.USER_MANAGE,
     ("POST", "/api/v1/users/{user_id}/reset-password"): P.USER_MANAGE,
     ("GET", "/api/v1/health/db-check"): P.AUDIT_READ,
+    ("GET", "/api/v1/oms-notices"): P.RECEIPT_READ,
+    ("POST", "/api/v1/oms-notices/{notice_id}/grn"): P.RECEIPT_CREATE,
+    ("POST", "/api/v1/oms-notices/grn-sync/retry"): P.RECEIPT_CREATE,
     # Master data
     ("GET", "/api/v1/departments"): P.DEPARTMENT_READ,
     ("POST", "/api/v1/departments"): P.DEPARTMENT_MANAGE,

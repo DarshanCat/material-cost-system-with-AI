@@ -24,6 +24,7 @@ from app.api.v1.endpoints import (
     purchase_requests,
     material_returns,
     users,
+    oms_notices,
 )
 
 api_router = APIRouter()
@@ -51,3 +52,4 @@ api_router.include_router(material_aliases.router, prefix="/material-aliases", t
 api_router.include_router(reconciliation.router, prefix="/reconciliation", tags=["Issue-to-Heat Reconciliation"])
 api_router.include_router(heat_import.router, prefix="/heats/import", tags=["Heat Log Excel Import"])
 api_router.include_router(costing.router, tags=["Costing & Valuation"])
+api_router.include_router(oms_notices.router, prefix="/oms-notices", tags=["OMS Rejection Notices"])
