@@ -33,6 +33,16 @@ interface GRNManagementViewProps {
   currentUserId: string;
 }
 
+/** A rejection GRN booked from the OMS Rejections screen. Shown here read-only; it is not a purchase GRN and has no stock effect. */
+interface RejectionGrnRow {
+  id: number;
+  mrb_number: string;
+  work_order_number: string | null;
+  part_number: string | null;
+  pieces: number;
+  grn: { grn_number: string; pieces_received: number; weight_kg: string; created_at: string; created_by: string } | null;
+}
+
 export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRole }) => {
   const canCreateGRN = hasPermission(currentRole, 'receipt:create');
   const canApproveGRN = hasPermission(currentRole, 'receipt:approve');
@@ -41,6 +51,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
   const qaAccepted = (g: GRN) => g.quality_inspection_status === 'PASSED' || g.quality_inspection_status === 'CONDITIONALLY_ACCEPTED';
   const [actionError, setActionError] = useState<string | null>(null);
   const [grns, setGrns] = useState<GRN[]>([]);
+  const [rejectionGrns, setRejectionGrns] = useState<RejectionGrnRow[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const refs = useReferenceData(['items', 'uoms', 'vendors']);
   const { items, uoms, vendors } = refs;
@@ -120,9 +131,23 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
     }
   };
 
+  // Rejection GRNs (from OMS Rejections). Best effort: if this call fails the normal GRN list is unaffected.
+  const fetchRejectionGrns = async () => {
+    try {
+      const res = await apiFetch('/api/v1/oms-notices?status=GRN_DONE');
+      if (res.ok) {
+        const data = await res.json();
+        setRejectionGrns(Array.isArray(data) ? data.filter((n: RejectionGrnRow) => n.grn) : []);
+      }
+    } catch {
+      /* the register still shows the purchase GRNs */
+    }
+  };
+
   useEffect(() => {
     fetchGRNs();
     fetchApprovedPOs();
+    fetchRejectionGrns();
   }, []);
 
   const handleSelectPO = (poIdStr: string) => {
@@ -363,6 +388,21 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
     return matchesStatus && matchesSearch;
   });
 
+  const needle = searchTerm.toLowerCase();
+  const visibleRejectionGrns = rejectionGrns.filter((n) => {
+    if (statusFilter !== 'ALL' && statusFilter !== 'OMS_REJECTION') return false;   // they are neither Draft, Submitted, Approved nor Cancelled
+    return !needle
+      || (n.grn?.grn_number ?? '').toLowerCase().includes(needle)
+      || (n.work_order_number ?? '').toLowerCase().includes(needle)
+      || n.mrb_number.toLowerCase().includes(needle)
+      || (n.part_number ?? '').toLowerCase().includes(needle);
+  });
+  type RegisterRow = { kind: 'grn'; date: string; grn: GRN } | { kind: 'rejection'; date: string; rej: RejectionGrnRow };
+  const registerRows: RegisterRow[] = [
+    ...(statusFilter === 'OMS_REJECTION' ? [] : filteredGRNs.map((grn): RegisterRow => ({ kind: 'grn', date: String(grn.receipt_date ?? ''), grn }))),
+    ...visibleRejectionGrns.map((rej): RegisterRow => ({ kind: 'rejection', date: (rej.grn?.created_at ?? '').slice(0, 10), rej })),
+  ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));   // newest first; stable, so same-day purchase GRNs keep their order
+
   return (
     <div className="erp-view">
       {actionError && (
@@ -414,20 +454,20 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
           <Search size={16} className="search-icon" />
           <input
             type="text"
-            placeholder="Search by GRN #, Vendor, Invoice #..."
+            placeholder="Search by GRN #, Vendor, Invoice #, Work order..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
         <div className="filter-group">
           <span className="filter-label">Status:</span>
-          {['ALL', 'DRAFT', 'SUBMITTED', 'APPROVED', 'CANCELLED'].map((st) => (
+          {['ALL', 'DRAFT', 'SUBMITTED', 'APPROVED', 'CANCELLED', 'OMS_REJECTION'].map((st) => (
             <button
               key={st}
               className={`filter-btn ${statusFilter === st ? 'active' : ''}`}
               onClick={() => setStatusFilter(st)}
             >
-              {st}
+              {st.replace('_', ' ')}
             </button>
           ))}
         </div>
@@ -453,10 +493,30 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
           <tbody>
             {loading ? (
               <tr><td colSpan={10} className="text-center p-4">Loading GRN records...</td></tr>
-            ) : filteredGRNs.length === 0 ? (
+            ) : registerRows.length === 0 ? (
               <tr><td colSpan={10} className="text-center p-4">No GRNs match current criteria.</td></tr>
             ) : (
-              filteredGRNs.map((grn) => (
+              registerRows.map((row) => {
+                if (row.kind === 'rejection') {
+                  const r = row.rej;
+                  const g = r.grn!;
+                  return (
+                    <tr key={`rej-${r.id}`}>
+                      <td className="font-mono font-medium">{g.grn_number}</td>
+                      <td>{row.date}</td>
+                      <td><span className="badge badge-warning">OMS REJECTION</span></td>
+                      <td>OMS quality board · {r.work_order_number ?? '—'}</td>
+                      <td>—</td>
+                      <td>{g.pieces_received} pcs · {Number(g.weight_kg).toLocaleString(undefined, { maximumFractionDigits: 4 })} kg</td>
+                      <td>{r.mrb_number}</td>
+                      <td><span className="badge badge-success">BOOKED</span></td>
+                      <td><span className="text-muted">N/A</span></td>
+                      <td><span className="text-muted" title="Created in OMS Rejections. A record only: no stock or costing effect.">By {g.created_by} · record only</span></td>
+                    </tr>
+                  );
+                }
+                const grn = row.grn;
+                return (
                 <tr key={grn.id} onClick={() => setSelectedGRN(grn)} className="cursor-pointer">
                   <td className="font-mono font-medium">{grn.grn_number}</td>
                   <td>{grn.receipt_date}</td>
@@ -541,7 +601,8 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

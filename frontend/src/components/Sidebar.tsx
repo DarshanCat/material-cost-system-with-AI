@@ -127,6 +127,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelectModule, 
       badge: 'Active',
     },
     {
+      id: 'oms-rejections',
+      label: 'OMS Rejections',
+      icon: <RotateCcw size={18} />,
+      badge: 'New',
+    },
+    {
       id: 'return-to-store',
       label: 'Return to Store (RTS)',
       icon: <RotateCcw size={18} />,

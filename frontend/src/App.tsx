@@ -30,6 +30,7 @@ import { CostingDashboard } from './components/CostingDashboard';
 import { RolesResponsibilitiesView } from './components/RolesResponsibilitiesView';
 import { SignInModal } from './components/SignInModal';
 import { IdentityGate } from './components/IdentityGate';
+import { OmsRejectionsView } from './components/OmsRejectionsView';
 import { UserManagementView } from './components/UserManagementView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -548,6 +549,9 @@ export const App: React.FC = () => {
             onSwitchRole={(role) => { if (auth.provider !== 'identity') void signInAs(role); }}
           />
         );
+
+      case 'oms-rejections':
+        return <OmsRejectionsView currentRole={activeRole} />;
 
       case 'users':
         return <UserManagementView currentRole={activeRole} currentUserId={activeUserId} />;

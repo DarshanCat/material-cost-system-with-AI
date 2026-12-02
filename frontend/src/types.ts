@@ -23,6 +23,7 @@ export type ModuleId =
   | 'costing'
   | 'system-health'
   | 'roles-responsibilities'
+  | 'oms-rejections'
   | 'users';
 
 export type UserRole = 

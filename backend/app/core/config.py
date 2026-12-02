@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     ATTACHMENT_MAX_PER_DOCUMENT: int = 10
     # A GRN cannot be approved (stock added) until the Quality role has passed it.
     GRN_QA_REQUIRED: bool = True
+    # OMS -> MMS rejected-material notices. Off unless switched on; the caller is a Google service account whose
+    # signed ID token (audience = OMS_NOTICE_AUDIENCE, normally this service's URL) must come from OMS_NOTICE_CALLER_EMAIL.
+    OMS_NOTICE_ENABLED: bool = False
+    OMS_NOTICE_CALLER_EMAIL: str = ""
+    OMS_NOTICE_AUDIENCE: str = ""
+    # MMS -> OMS: tells OMS that the rejection GRN is done. MMS signs in to OMS as its own Google service account (ID token
+    # for OMS_API_AUDIENCE, default OMS_API_URL). Nothing is sent unless OMS_NOTICE_ENABLED and OMS_API_URL are set.
+    OMS_API_URL: str = ""
+    OMS_API_AUDIENCE: str = ""
+    OMS_API_TIMEOUT_SECONDS: float = 8.0
     # Interactive API documentation is off in production unless explicitly enabled.
     ENABLE_API_DOCS: bool | None = None
     # Directory with the built frontend. When set, the backend serves it (single-origin deployment).

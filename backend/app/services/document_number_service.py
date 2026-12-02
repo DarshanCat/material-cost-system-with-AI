@@ -29,6 +29,7 @@ from app.models.ledger import StockLedgerEntry
 from app.models.costing import CostingRun
 from app.models.item_request import ItemRequest
 from app.models.reconciliation import ReconciliationRun
+from app.models.oms_notice import OmsRejectionGrn
 
 
 T = TypeVar("T")
@@ -43,6 +44,7 @@ class DocumentType(str, Enum):
     COSTING_RUN = "COSTING_RUN"
     ITEM_REQUEST = "ITEM_REQUEST"
     RECONCILIATION_RUN = "RECONCILIATION_RUN"
+    REJECTION_GRN = "REJECTION_GRN"
 
 
 class SequenceExhaustedError(HTTPException):
@@ -157,6 +159,15 @@ DOCUMENT_CONFIGS: Dict[DocumentType, DocumentConfig] = {
         column_name="run_number",
         table_name="reconciliation_runs",
         display_name="Reconciliation Run",
+        padding=4,
+    ),
+    DocumentType.REJECTION_GRN: DocumentConfig(
+        prefix="RGRN-",
+        model_class=OmsRejectionGrn,
+        column_attr=OmsRejectionGrn.grn_number,
+        column_name="grn_number",
+        table_name="oms_rejection_grns",
+        display_name="OMS Rejection GRN",
         padding=4,
     ),
 }
