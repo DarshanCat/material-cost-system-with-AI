@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     OMS_NOTICE_ENABLED: bool = False
     OMS_NOTICE_CALLER_EMAIL: str = ""
     OMS_NOTICE_AUDIENCE: str = ""
+    # Item code of the "Rejected Castings for Melting" stock item (kg). OMS Planner decisions of MELTING add the lot's weight to
+    # this item in the stock ledger. It must be created through the normal item master process (or backend/app/maintenance/
+    # ensure_melting_item.py for a demo database); nothing is posted, and the decision is refused, while this is empty.
+    OMS_MELTING_ITEM_CODE: str = ""
     # MMS -> OMS: tells OMS that the rejection GRN is done. MMS signs in to OMS as its own Google service account (ID token
     # for OMS_API_AUDIENCE, default OMS_API_URL). Nothing is sent unless OMS_NOTICE_ENABLED and OMS_API_URL are set.
     OMS_API_URL: str = ""

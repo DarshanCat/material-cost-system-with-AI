@@ -1,6 +1,7 @@
 """
 OMS rejection notices and their rejection GRN.
 
+POST  /oms-notices/decision           called by OMS only: the Planner's decision (conversion / melting)
 POST  /oms-notices                    called by OMS only (Google service-account token, see app/core/service_auth.py).
 GET   /oms-notices                    everyone who can read receipts: lots OMS reported as rejected, with their GRN once booked.
 POST  /oms-notices/{id}/grn           Stores only (not even Admin): book the goods receipt of one lot (pieces counted + weight typed by hand).
@@ -16,6 +17,7 @@ from app.core.security import AuthenticatedUser, Permission, require_permission
 from app.core.service_auth import require_oms_service
 from app.db.session import get_db
 from app.services import oms_status_sync
+from app.services.oms_decision_service import RejectionDecisionIn, receive_decision
 from app.services.oms_notice_service import (
     RejectionGrnIn,
     RejectionGrnOut,
@@ -36,6 +38,21 @@ def post_notice(body: RejectionNoticeIn, response: Response, db: Session = Depen
     if not created:
         response.status_code = status.HTTP_200_OK
     return row
+
+
+@router.post("/decision")
+def post_decision(body: RejectionDecisionIn, response: Response, db: Session = Depends(get_db), _caller: str = Depends(require_oms_service)):
+    """
+    The OMS Planner's decision for a rejected lot (called by OMS only). CONVERSION is recorded; MELTING also adds the lot's weight
+    to stock. 201 stored, 200 already stored (safe to resend), 404 unknown lot, 409 GRN not booked / different decision already
+    stored, 503 the melting stock item is not configured (nothing saved; OMS keeps it queued).
+    """
+    row, created = receive_decision(db, body)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    else:
+        response.status_code = status.HTTP_201_CREATED
+    return {"mrb_id": body.mrb_id, "decision": row.decision, "stored": created, "in_melting_stock": row.notice.melting_stock is not None}
 
 
 @router.get("", response_model=List[RejectionNoticeOut])

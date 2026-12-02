@@ -44,6 +44,7 @@ PUBLIC_ROUTES = {
     ("POST", "/api/v1/auth/dev-login"),  # development provider only; loopback-restricted, 404 otherwise
     ("POST", "/api/v1/auth/login"),      # public sign-in endpoint; fails closed (501) until provider configured
     ("POST", "/api/v1/oms-notices"),     # OMS service account only (Google ID token); fails closed (503) until configured
+    ("POST", "/api/v1/oms-notices/decision"),  # OMS service account only: Planner decision for a rejected lot
 }
 
 # Any authenticated user (no specific permission).

@@ -56,6 +56,28 @@ class RejectionGrnOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RejectionDecisionOut(BaseModel):
+    decision: str
+    decided_by: str
+    decided_at: Optional[datetime]
+    conversion_wo_number: Optional[str]
+    destination_part_number: Optional[str]
+    remarks: Optional[str]
+
+    model_config = {"from_attributes": True}
+
+
+class MeltingStockOut(BaseModel):
+    weight_kg: Decimal
+    pieces: int
+    posted_at: datetime
+    item_code: Optional[str] = None
+    item_name: Optional[str] = None
+    ledger_entry_number: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
 class RejectionNoticeOut(BaseModel):
     id: int
     mrb_id: str
@@ -72,6 +94,8 @@ class RejectionNoticeOut(BaseModel):
     status: str
     received_at: datetime
     grn: Optional[RejectionGrnOut] = None
+    decision: Optional[RejectionDecisionOut] = None
+    melting_stock: Optional[MeltingStockOut] = None
 
     model_config = {"from_attributes": True}
 
@@ -106,7 +130,9 @@ def receive_notice(db: Session, n: RejectionNoticeIn) -> Tuple[OmsRejectionNotic
 
 
 def list_notices(db: Session, notice_status: Optional[str], limit: int) -> List[OmsRejectionNotice]:
-    q = db.query(OmsRejectionNotice).options(joinedload(OmsRejectionNotice.grn))
+    q = db.query(OmsRejectionNotice).options(
+        joinedload(OmsRejectionNotice.grn), joinedload(OmsRejectionNotice.decision), joinedload(OmsRejectionNotice.melting_stock),
+    )
     if notice_status:
         q = q.filter(OmsRejectionNotice.status == notice_status)
     return q.order_by(OmsRejectionNotice.received_at.desc(), OmsRejectionNotice.id.desc()).limit(limit).all()

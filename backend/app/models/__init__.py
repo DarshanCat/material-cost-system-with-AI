@@ -19,7 +19,7 @@ from app.models.waste import (
     DispositionType,
     WasteStatus,
 )
-from app.models.oms_notice import OmsRejectionNotice, OmsRejectionGrn, OmsNoticeStatus
+from app.models.oms_notice import OmsRejectionNotice, OmsRejectionGrn, OmsRejectionDecision, OmsMeltingStock, OmsNoticeStatus
 from app.models.ledger import StockLedgerEntry, MovementType, SourceDocumentType
 from app.models.physical_audit import (
     PhysicalAuditHeader,

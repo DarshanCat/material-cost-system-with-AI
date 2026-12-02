@@ -17,6 +17,24 @@ interface RejectionGrn {
   oms_sync_error: string | null;
 }
 
+interface RejectionDecision {
+  decision: 'CONVERSION' | 'MELTING';
+  decided_by: string;
+  decided_at: string | null;
+  conversion_wo_number: string | null;
+  destination_part_number: string | null;
+  remarks: string | null;
+}
+
+interface MeltingStock {
+  weight_kg: string;
+  pieces: number;
+  posted_at: string;
+  item_code: string | null;
+  item_name: string | null;
+  ledger_entry_number: string | null;
+}
+
 interface OmsNotice {
   id: number;
   mrb_number: string;
@@ -31,6 +49,8 @@ interface OmsNotice {
   status: 'AWAITING_GRN' | 'GRN_DONE';
   received_at: string;
   grn: RejectionGrn | null;
+  decision: RejectionDecision | null;
+  melting_stock: MeltingStock | null;
 }
 
 type Filter = 'ALL' | 'AWAITING_GRN' | 'GRN_DONE';
@@ -112,6 +132,8 @@ export function OmsRejectionsView({ currentRole }: Props) {
     awaiting: rows.filter((r) => r.status === 'AWAITING_GRN').length,
     done: rows.filter((r) => r.status === 'GRN_DONE').length,
     notSent: rows.filter((r) => r.grn && r.grn.oms_sync_status !== 'SENT').length,
+    meltingKg: rows.reduce((sum, r) => sum + (r.melting_stock ? Number(r.melting_stock.weight_kg) || 0 : 0), 0),
+    meltingLots: rows.filter((r) => r.melting_stock).length,
   }), [rows]);
 
   const visible = useMemo(() => {
@@ -237,6 +259,11 @@ export function OmsRejectionsView({ currentRole }: Props) {
           <div className="omsrej-stat__value">{stats.done}</div>
           <div className="omsrej-stat__hint">Booked by Stores</div>
         </div>
+        <div className="omsrej-stat omsrej-stat--amber">
+          <div className="omsrej-stat__label">In melting stock</div>
+          <div className="omsrej-stat__value">{stats.meltingKg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg</div>
+          <div className="omsrej-stat__hint">{stats.meltingLots} lot{stats.meltingLots === 1 ? '' : 's'} sent by the Planner</div>
+        </div>
         <div className={`omsrej-stat ${stats.notSent ? 'omsrej-stat--red' : 'omsrej-stat--blue'}`}>
           <div className="omsrej-stat__label">GRN not yet sent to OMS</div>
           <div className="omsrej-stat__value">{stats.notSent}</div>
@@ -280,13 +307,14 @@ export function OmsRejectionsView({ currentRole }: Props) {
               <th>Defect / reason</th>
               <th>Status</th>
               <th>Rejection GRN</th>
+              <th>Planner decision</th>
               <th>Action</th>
             </tr>
           </thead>
           <tbody>
             {visible.length === 0 && (
               <tr>
-                <td colSpan={7} className="omsrej-empty">
+                <td colSpan={8} className="omsrej-empty">
                   {loading ? 'Loading…' : rows.length === 0 ? 'No rejected lots received from OMS yet.' : 'No lots match this filter.'}
                 </td>
               </tr>
@@ -328,6 +356,30 @@ export function OmsRejectionsView({ currentRole }: Props) {
                         : <span className="omsrej-bad" title={n.grn.oms_sync_error ?? ''}>Not yet sent to OMS{n.grn.oms_sync_error ? ` — ${n.grn.oms_sync_error}` : ''}</span>}
                     </>
                   ) : <span className="omsrej-sub">—</span>}
+                </td>
+                <td>
+                  {n.decision?.decision === 'MELTING' ? (
+                    <>
+                      <span className="omsrej-chip omsrej-chip--amber">Melting</span>
+                      {n.melting_stock ? (
+                        <span className="omsrej-sub">
+                          <strong>{Number(n.melting_stock.weight_kg).toLocaleString(undefined, { maximumFractionDigits: 4 })} kg</strong> in stock
+                          {n.melting_stock.item_code ? ` · ${n.melting_stock.item_code}` : ''}
+                          {n.melting_stock.ledger_entry_number ? ` · ${n.melting_stock.ledger_entry_number}` : ''}
+                        </span>
+                      ) : null}
+                      <span className="omsrej-sub">Issue it from Material Issue</span>
+                    </>
+                  ) : n.decision?.decision === 'CONVERSION' ? (
+                    <>
+                      <span className="omsrej-chip omsrej-chip--green">Conversion</span>
+                      <span className="omsrej-sub">Work order {n.decision.conversion_wo_number ?? '—'}{n.decision.destination_part_number ? ` · ${n.decision.destination_part_number}` : ''}</span>
+                      <span className="omsrej-sub">Handled in OMS, no stock here</span>
+                    </>
+                  ) : n.status === 'GRN_DONE' ? (
+                    <span className="omsrej-sub">Waiting for the Planner in OMS</span>
+                  ) : <span className="omsrej-sub">—</span>}
+                  {n.decision ? <span className="omsrej-sub">by {n.decision.decided_by}{n.decision.decided_at ? ` · ${fmtDate(n.decision.decided_at)}` : ''}</span> : null}
                 </td>
                 <td>
                   {n.status === 'AWAITING_GRN'
