@@ -82,6 +82,7 @@ ROUTE_PERMISSIONS: dict[tuple[str, str], Permission | None] = {
     ("GET", "/api/v1/items/{item_id}"): P.ITEM_READ,
     ("PUT", "/api/v1/items/{item_id}"): P.ITEM_UPDATE,
     ("GET", "/api/v1/items/{item_id}/history"): P.ITEM_READ,
+    ("GET", "/api/v1/items/{item_id}/lots"): P.LEDGER_READ,
     # Item code generator (Nomenclature Standard v1.0)
     ("GET", "/api/v1/item-codes/rules"): P.ITEM_REQUEST_READ,
     ("POST", "/api/v1/item-codes/preview"): P.ITEM_REQUEST_READ,

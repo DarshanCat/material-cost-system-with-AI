@@ -5,8 +5,10 @@ from sqlalchemy import select, func
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.session import get_db
-from app.models.item import MaterialItem
+from app.models.item import MaterialItem, ISSUE_METHODS
 from app.models.item_code import ItemCodeRegistry, ItemMasterAction, ItemMasterAuditLog
+from app.schemas.lot import ItemLotsResponse
+from app.services.lot_service import list_item_lots
 from app.schemas.item import (
     MaterialItemRead,
     PaginatedItemsResponse,
@@ -224,6 +226,17 @@ def update_item(
                 changes.append((ItemMasterAction.METADATA_UPDATED, "reconciliation_category", curr_recon, new_recon))
                 it.reconciliation_category = new_recon
 
+        if payload.issue_method is not None:
+            new_method = payload.issue_method.strip().upper()
+            if new_method not in ISSUE_METHODS:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"issue_method must be one of: {', '.join(ISSUE_METHODS)}.",
+                )
+            if new_method != it.issue_method:
+                changes.append((ItemMasterAction.METADATA_UPDATED, "issue_method", it.issue_method, new_method))
+                it.issue_method = new_method
+
         if payload.is_active is not None and payload.is_active != it.is_active:
             action = ItemMasterAction.REACTIVATED if payload.is_active else ItemMasterAction.RETIRED
             changes.append((action, "is_active", str(it.is_active), str(payload.is_active)))
@@ -232,7 +245,7 @@ def update_item(
         needs_reason = [
             c for c in changes 
             if c[0] in (ItemMasterAction.RENAMED, ItemMasterAction.RETIRED, ItemMasterAction.REACTIVATED) 
-            or c[1] == "reconciliation_category"
+            or c[1] in ("reconciliation_category", "issue_method")
         ]
         if needs_reason and (reason is None or len(reason) < MIN_CHANGE_REASON_LENGTH):
             db.rollback()
@@ -240,7 +253,7 @@ def update_item(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
                     f"change_reason (at least {MIN_CHANGE_REASON_LENGTH} characters) is required to "
-                    + " / ".join(sorted({(c[1] if c[1] == "reconciliation_category" else c[0]).lower() for c in needs_reason}))
+                    + " / ".join(sorted({(c[1] if c[1] in ("reconciliation_category", "issue_method") else c[0]).lower() for c in needs_reason}))
                     + " an item. The change is recorded in the item history."
                 ),
             )
@@ -277,6 +290,26 @@ def update_item(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Database error while updating item: {str(exc.__class__.__name__)}"
         )
+
+
+@router.get(
+    "/{item_id}/lots",
+    response_model=ItemLotsResponse,
+    summary="GRN lots with stock remaining, in FIFO or LIFO order (read only)",
+)
+def get_item_lots(
+    item_id: int,
+    method: Optional[str] = Query(None, description="FIFO or LIFO; defaults to the item's master method"),
+    include_empty: bool = Query(False, description="Also list lots with nothing remaining"),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permission.LEDGER_READ)),
+):
+    """
+    Lots (inward ledger entries: GRNs, returns, melting stock, opening balances) with how much of each is left, in
+    the order the method would use them. Read only. Issuing does not use this yet (Phase 1).
+    `lots_match_balance` is false while earlier issues still carry no lot, until the history backfill.
+    """
+    return list_item_lots(db, item_id, method=method, include_empty=include_empty)
 
 
 @router.get("/{item_id}/history", response_model=ItemHistoryResponse, summary="Item Code Registry Entry and Item History")

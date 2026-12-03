@@ -20,6 +20,8 @@ class MaterialItemUpdate(BaseModel):
     reconciliation_category: Optional[str] = Field(None, max_length=30)
     description: Optional[str] = None
     is_active: Optional[bool] = None
+    # FIFO or LIFO: default order for proposing GRN lots when issuing. Management/Admin only; needs change_reason.
+    issue_method: Optional[str] = Field(None, max_length=4)
     # Required when renaming (description correction) or retiring / reactivating; recorded in item history.
     change_reason: Optional[str] = Field(None, max_length=1000)
 
@@ -72,6 +74,7 @@ class MaterialItemRead(BaseModel):
     base_uom_id: int
     description: Optional[str] = None
     is_active: bool
+    issue_method: str = "FIFO"
     created_at: datetime
     updated_at: datetime
 

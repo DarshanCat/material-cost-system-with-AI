@@ -11,6 +11,7 @@ from app.models.item_request import ItemRequest, ItemRequestAuditLog, RequestSta
 from app.models.item_code import ItemCodeSequence, ItemCodeRegistry, ItemMasterAuditLog
 from app.models.grn import GRNHeader, GRNLineItem, GRNAuditLog, GRNAttachment, GRNSourceType, GRNStatus
 from app.models.issue import MaterialIssueHeader, MaterialIssueLineItem, IssueAuditLog, IssueStatus
+from app.models.issue_allocation import IssueLineAllocation
 from app.models.waste import (
     WasteDispositionHeader,
     WasteDispositionLineItem,
@@ -173,3 +174,8 @@ install_ledger_guard()
 from app.db.item_code_guard import install_item_code_guard  # noqa: E402
 
 install_item_code_guard()
+
+# Append-only protection for issue line allocations; see app/db/allocation_guard.py
+from app.db.allocation_guard import install_allocation_guard  # noqa: E402
+
+install_allocation_guard()
