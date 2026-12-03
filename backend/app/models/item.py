@@ -24,6 +24,8 @@ class MaterialItem(Base, TimestampMixin):
     # Default order in which GRN lots are proposed when this item is issued (Issue Method & GRN Lots design, Sheet 1).
     # Changing it affects future issues only. Phase 1 only stores and shows it; issuing does not use it yet.
     issue_method: Mapped[str] = mapped_column(String(4), nullable=False, default="FIFO", server_default="FIFO")
+    # Bought-in blocks / profiles counted in pieces that the OMS Planner may use for conversion. Visible to OMS only when true.
+    is_conversion_material: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
     # Reconciliation category is proposed in Migration 010 (unapplied).
     # Exposed as a property to prevent SQLAlchemy selecting an unmigrated database column.
@@ -34,6 +36,12 @@ class MaterialItem(Base, TimestampMixin):
     @reconciliation_category.setter
     def reconciliation_category(self, val: str | None) -> None:
         self._reconciliation_category = val
+
+    oms_part_link = relationship("OmsPartLink", uselist=False, lazy="select")
+
+    @property
+    def oms_part_number(self) -> str | None:
+        return self.oms_part_link.oms_part_number if self.oms_part_link else None
 
     # Relationships
     department = relationship("Department", back_populates="items")

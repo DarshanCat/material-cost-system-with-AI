@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.session import get_db
 from app.models.item import MaterialItem, ISSUE_METHODS
+from app.models.oms_part_link import OmsPartLink
 from app.models.item_code import ItemCodeRegistry, ItemMasterAction, ItemMasterAuditLog
 from app.schemas.lot import ItemLotsResponse
 from app.services.lot_service import list_item_lots
@@ -237,6 +238,24 @@ def update_item(
                 changes.append((ItemMasterAction.METADATA_UPDATED, "issue_method", it.issue_method, new_method))
                 it.issue_method = new_method
 
+        if payload.is_conversion_material is not None and payload.is_conversion_material != it.is_conversion_material:
+            changes.append((ItemMasterAction.METADATA_UPDATED, "is_conversion_material", str(it.is_conversion_material), str(payload.is_conversion_material)))
+            it.is_conversion_material = payload.is_conversion_material
+
+        if payload.oms_part_number is not None:
+            new_part = payload.oms_part_number.strip()
+            link = db.query(OmsPartLink).filter_by(material_item_id=it.id).first()
+            old_part = link.oms_part_number if link else None
+            if new_part and new_part != old_part:
+                taken = db.query(OmsPartLink).filter(OmsPartLink.oms_part_number == new_part, OmsPartLink.material_item_id != it.id).first()
+                if taken:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="That OMS part number is already linked to another item.")
+                if link:
+                    link.oms_part_number = new_part
+                else:
+                    db.add(OmsPartLink(material_item_id=it.id, oms_part_number=new_part, created_by=user.user_id))
+                changes.append((ItemMasterAction.METADATA_UPDATED, "oms_part_number", old_part, new_part))
+
         if payload.is_active is not None and payload.is_active != it.is_active:
             action = ItemMasterAction.REACTIVATED if payload.is_active else ItemMasterAction.RETIRED
             changes.append((action, "is_active", str(it.is_active), str(payload.is_active)))
@@ -245,7 +264,7 @@ def update_item(
         needs_reason = [
             c for c in changes 
             if c[0] in (ItemMasterAction.RENAMED, ItemMasterAction.RETIRED, ItemMasterAction.REACTIVATED) 
-            or c[1] in ("reconciliation_category", "issue_method")
+            or c[1] in ("reconciliation_category", "issue_method", "is_conversion_material", "oms_part_number")
         ]
         if needs_reason and (reason is None or len(reason) < MIN_CHANGE_REASON_LENGTH):
             db.rollback()
@@ -253,7 +272,7 @@ def update_item(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
                     f"change_reason (at least {MIN_CHANGE_REASON_LENGTH} characters) is required to "
-                    + " / ".join(sorted({(c[1] if c[1] in ("reconciliation_category", "issue_method") else c[0]).lower() for c in needs_reason}))
+                    + " / ".join(sorted({(c[1] if c[1] in ("reconciliation_category", "issue_method", "is_conversion_material", "oms_part_number") else c[0]).lower() for c in needs_reason}))
                     + " an item. The change is recorded in the item history."
                 ),
             )

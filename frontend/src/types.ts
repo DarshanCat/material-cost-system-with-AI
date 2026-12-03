@@ -24,6 +24,7 @@ export type ModuleId =
   | 'system-health'
   | 'roles-responsibilities'
   | 'oms-rejections'
+  | 'conversion-reservations'
   | 'users';
 
 export type UserRole = 
@@ -82,6 +83,8 @@ export interface MaterialItem {
   uom_code?: string;
   description?: string;
   is_active: boolean;
+  is_conversion_material?: boolean;
+  oms_part_number?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -265,6 +268,7 @@ export interface GRNLineItem {
   quantity: string | number;
   rate_ex_gst?: string | number | null;
   gst_percent?: string | number | null;
+  weight_kg?: string | number | null;
   remarks?: string;
   item_code?: string;
   item_name?: string;

@@ -17,6 +17,7 @@ class GRNLineItemBase(BaseModel):
     quantity: Decimal = Field(..., gt=0)
     rate_ex_gst: Optional[Decimal] = Field(None, ge=0)
     gst_percent: Optional[Decimal] = Field(None, ge=0, le=100)
+    weight_kg: Optional[Decimal] = Field(None, ge=0)
     remarks: Optional[str] = None
 
 

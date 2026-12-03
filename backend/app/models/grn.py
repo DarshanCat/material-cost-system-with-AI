@@ -128,6 +128,9 @@ class GRNLineItem(Base):
     # GST percentage stored as NUMERIC(5, 2)
     gst_percent: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
     
+    # Optional weight in kg, for information (e.g. conversion blocks counted in pieces). Never used in stock or cost.
+    weight_kg: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 3), nullable=True)
+
     remarks: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     header = relationship("GRNHeader", back_populates="lines")

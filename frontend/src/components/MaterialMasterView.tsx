@@ -126,6 +126,47 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
     fetchItems();
   }, [fetchItems]);
 
+  // Conversion material: bought-in blocks/profiles counted in pieces that the OMS Planner may use (needs a reason, like other master changes).
+  const [convFlag, setConvFlag] = useState(false);
+  const [convPart, setConvPart] = useState('');
+  const [convSaving, setConvSaving] = useState(false);
+  useEffect(() => {
+    setConvFlag(!!selectedItem?.is_conversion_material);
+    setConvPart(selectedItem?.oms_part_number ?? '');
+  }, [selectedItem]);
+
+  const handleConversionSave = async () => {
+    if (!selectedItem) return;
+    setStatusError(null);
+    if (statusReason.trim().length < 5) {
+      setStatusError('Give a reason (at least 5 characters); it is recorded permanently in the item history.');
+      return;
+    }
+    setConvSaving(true);
+    try {
+      const body: Record<string, unknown> = { is_conversion_material: convFlag, change_reason: statusReason.trim() };
+      if (convPart.trim()) body.oms_part_number = convPart.trim();
+      const res = await apiFetch(`/api/v1/items/${selectedItem.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        const updated: MaterialItem = await res.json();
+        setSelectedItem(updated);
+        setStatusReason('');
+        loadHistory(updated.id);
+        fetchItems();
+      } else {
+        setStatusError(await readApiError(res, 'Could not save conversion settings'));
+      }
+    } catch (err: any) {
+      setStatusError(`Network error: ${err.message}`);
+    } finally {
+      setConvSaving(false);
+    }
+  };
+
   const handleStatusChange = async () => {
     if (!selectedItem) return;
     setStatusError(null);
@@ -459,6 +500,26 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
                   </>
                 )}
               </div>
+
+              {canChangeStatus && selectedItem.is_active && (
+                <div className="form-group mt-3">
+                  <label className="form-label">Conversion material (bought-in blocks / profiles counted in pieces)</label>
+                  <label className="text-xs" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input type="checkbox" checked={convFlag} onChange={(e) => setConvFlag(e.target.checked)} />
+                    The OMS Planner may reserve this item for conversion
+                  </label>
+                  <input
+                    className="form-control mt-1"
+                    placeholder="OMS part number for this item (links the two systems)"
+                    value={convPart}
+                    onChange={(e) => setConvPart(e.target.value)}
+                  />
+                  <button className="secondary-btn mt-1" onClick={handleConversionSave} disabled={convSaving}>
+                    {convSaving ? 'Saving…' : 'Save conversion settings'}
+                  </button>
+                  <span className="text-xs text-muted"> Uses the reason below.</span>
+                </div>
+              )}
 
               {canChangeStatus && (
                 <div className="form-group mt-3">

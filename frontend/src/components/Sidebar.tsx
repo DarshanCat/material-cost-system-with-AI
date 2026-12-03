@@ -18,7 +18,8 @@ import {
   ShieldCheck,
   Workflow,
   RotateCcw,
-  Users
+  Users,
+  PackageCheck,
 } from 'lucide-react';
 import type { ModuleId, UserRole } from '../types';
 import { canAccessModule } from '../auth/permissions';
@@ -130,6 +131,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelectModule, 
       id: 'oms-rejections',
       label: 'OMS Rejections',
       icon: <RotateCcw size={18} />,
+      badge: 'New',
+    },
+    {
+      id: 'conversion-reservations',
+      label: 'Conversion Reservations',
+      icon: <PackageCheck size={18} />,
       badge: 'New',
     },
     {

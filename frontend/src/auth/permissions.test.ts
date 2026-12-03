@@ -14,8 +14,8 @@ const ALL_ROLES: readonly UserRole[] = ['Stores', 'Foundry', 'Purchase', 'Manage
 const ALL_MODULES = Object.keys(MODULE_REQUIRED_PERMISSIONS) as ModuleId[];
 
 describe('Frontend RBAC Permissions & Module Gating (QA-01)', () => {
-  it('covers all 25 modules in MODULE_REQUIRED_PERMISSIONS', () => {
-    assert.equal(ALL_MODULES.length, 25);
+  it('covers all 27 modules in MODULE_REQUIRED_PERMISSIONS', () => {
+    assert.equal(ALL_MODULES.length, 27);
   });
 
   it('shows the User Management module to the Admin role only (permission user:manage)', () => {

@@ -95,9 +95,10 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
     quantity: string;
     rate_ex_gst: string;
     gst_percent: string;
+    weight_kg: string;
     remarks: string;
   }>>([
-    { material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', remarks: '' }
+    { material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', weight_kg: '', remarks: '' }
   ]);
   const [formError, setFormError] = useState<string | null>(null);
   const [formWarnings, setFormWarnings] = useState<string[]>([]);
@@ -169,6 +170,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
             quantity: String(l.quantity),
             rate_ex_gst: String(l.unit_rate_ex_gst),
             gst_percent: String(l.gst_percent || '18'),
+            weight_kg: '',
             remarks: `From PO line #${l.line_number}: ${l.remarks || ''}`.trim(),
           }))
         );
@@ -177,7 +179,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
   };
 
   const handleAddLine = () => {
-    setLines([...lines, { material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', remarks: '' }]);
+    setLines([...lines, { material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', weight_kg: '', remarks: '' }]);
   };
 
   const handleRemoveLine = (idx: number) => {
@@ -214,6 +216,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
         quantity: l.quantity,
         rate_ex_gst: l.rate_ex_gst ? l.rate_ex_gst : null,
         gst_percent: l.gst_percent ? l.gst_percent : null,
+        weight_kg: l.weight_kg ? l.weight_kg : null,
         remarks: l.remarks || null,
       }));
 
@@ -253,7 +256,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
         fetchGRNs();
         setShowModal(false);
         // Reset form
-        setLines([{ material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', remarks: '' }]);
+        setLines([{ material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', weight_kg: '', remarks: '' }]);
       }
     } catch (err: any) {
       setFormError(err.message || 'Error occurred while saving GRN');
@@ -929,6 +932,18 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
                           className="form-control text-xs"
                           value={l.gst_percent}
                           onChange={(e) => handleLineChange(idx, 'gst_percent', e.target.value)}
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <label className="form-label text-xs">Weight (kg, optional)</label>
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0"
+                          className="form-control text-xs"
+                          placeholder="e.g. 39.5, for blocks counted in pieces"
+                          value={l.weight_kg}
+                          onChange={(e) => handleLineChange(idx, 'weight_kg', e.target.value)}
                         />
                       </div>
                       <div className="col-span-1 text-center">

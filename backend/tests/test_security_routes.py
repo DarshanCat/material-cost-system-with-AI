@@ -44,6 +44,10 @@ PUBLIC_ROUTES = {
     ("POST", "/api/v1/auth/dev-login"),  # development provider only; loopback-restricted, 404 otherwise
     ("POST", "/api/v1/auth/login"),      # public sign-in endpoint; fails closed (501) until provider configured
     ("POST", "/api/v1/oms-notices"),     # OMS service account only (Google ID token); fails closed (503) until configured
+    ("GET", "/api/v1/integration/oms/conversion-stock"),  # OMS service account only
+    ("POST", "/api/v1/integration/oms/reservations"),
+    ("GET", "/api/v1/integration/oms/reservations"),
+    ("POST", "/api/v1/integration/oms/reservations/{reservation_id}/cancel"),
     ("POST", "/api/v1/oms-notices/decision"),  # OMS service account only: Planner decision for a rejected lot
 }
 
@@ -68,6 +72,8 @@ ROUTE_PERMISSIONS: dict[tuple[str, str], Permission | None] = {
     ("POST", "/api/v1/users/{user_id}/reset-password"): P.USER_MANAGE,
     ("GET", "/api/v1/health/db-check"): P.AUDIT_READ,
     ("GET", "/api/v1/oms-notices"): P.RECEIPT_READ,
+    ("GET", "/api/v1/conversion-reservations"): P.ISSUE_READ,
+    ("POST", "/api/v1/conversion-reservations/{reservation_id}/issue"): P.ISSUE_CREATE,
     ("POST", "/api/v1/oms-notices/{notice_id}/grn"): P.RECEIPT_CREATE,
     ("POST", "/api/v1/oms-notices/grn-sync/retry"): P.RECEIPT_CREATE,
     # Master data

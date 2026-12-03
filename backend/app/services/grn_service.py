@@ -139,6 +139,7 @@ def create_grn(
                 quantity=line.quantity,
                 rate_ex_gst=line.rate_ex_gst,
                 gst_percent=line.gst_percent,
+                weight_kg=line.weight_kg,
                 remarks=line.remarks,
             )
             db.add(line_record)

@@ -58,6 +58,7 @@ def _serialize_grn(header: GRNHeader, warnings: Optional[List[str]] = None) -> G
                 quantity=l.quantity,
                 rate_ex_gst=l.rate_ex_gst,
                 gst_percent=l.gst_percent,
+                weight_kg=l.weight_kg,
                 remarks=l.remarks,
                 item_code=l.material_item.item_code if l.material_item else None,
                 item_name=l.material_item.name if l.material_item else None,

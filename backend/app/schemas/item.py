@@ -22,6 +22,9 @@ class MaterialItemUpdate(BaseModel):
     is_active: Optional[bool] = None
     # FIFO or LIFO: default order for proposing GRN lots when issuing. Management/Admin only; needs change_reason.
     issue_method: Optional[str] = Field(None, max_length=4)
+    # Bought-in blocks/profiles the OMS Planner may use for conversion; oms_part_number links the item to OMS's name for it.
+    is_conversion_material: Optional[bool] = None
+    oms_part_number: Optional[str] = Field(None, max_length=100)
     # Required when renaming (description correction) or retiring / reactivating; recorded in item history.
     change_reason: Optional[str] = Field(None, max_length=1000)
 
@@ -75,6 +78,8 @@ class MaterialItemRead(BaseModel):
     description: Optional[str] = None
     is_active: bool
     issue_method: str = "FIFO"
+    is_conversion_material: bool = False
+    oms_part_number: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
