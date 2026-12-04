@@ -19,6 +19,7 @@ import type {
 import { apiFetch, readApiError } from '../api/client';
 import { useReferenceData } from '../hooks/useReferenceData';
 import { ReferenceDataNotice } from './ReferenceDataNotice';
+import ItemCombobox from './ItemCombobox';
 
 interface ReturnToStoreViewProps {
   currentRole: UserRole;
@@ -687,19 +688,7 @@ export const ReturnToStoreView: React.FC<ReturnToStoreViewProps> = ({
                       return (
                         <tr key={idx}>
                           <td>
-                            <select
-                              value={l.material_item_id}
-                              onChange={(e) => handleItemSelect(idx, Number(e.target.value))}
-                              required
-                              style={{ width: '100%' }}
-                            >
-                              <option value="">-- Select Material Item --</option>
-                              {items.map((it) => (
-                                <option key={it.id} value={it.id}>
-                                  {it.item_code} - {it.name} ({it.category})
-                                </option>
-                              ))}
-                            </select>
+                            <ItemCombobox items={items} value={l.material_item_id} onChange={(v) => handleItemSelect(idx, Number(v))} showCategory required />
                           </td>
                           <td>
                             <input

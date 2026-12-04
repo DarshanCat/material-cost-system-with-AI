@@ -17,6 +17,7 @@ import { hasPermission } from '../auth/permissions';
 import { IssueLotPicker } from './IssueLotPicker';
 import type { LotChoice } from './IssueLotPicker';
 import './IssueLotPicker.css';
+import ItemCombobox from './ItemCombobox';
 
 interface MaterialIssueViewProps {
   currentRole: UserRole;
@@ -708,17 +709,7 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-6">
                         <label className="form-label text-xs">Material Item *</label>
-                        <select
-                          className="form-control text-xs"
-                          value={l.material_item_id}
-                          onChange={(e) => handleLineChange(idx, 'material_item_id', e.target.value)}
-                          required
-                        >
-                          <option value="">{refs.placeholder('items', '-- Select Material Item --')}</option>
-                          {filteredItems.map((it) => (
-                            <option key={it.id} value={it.id}>{it.item_code} - {it.name}</option>
-                          ))}
-                        </select>
+                        <ItemCombobox items={filteredItems} value={l.material_item_id} onChange={(v) => handleLineChange(idx, 'material_item_id', v)} placeholder={refs.placeholder('items', 'Type to search item...')} required />
                       </div>
                       <div className="col-span-2">
                         <label className="form-label text-xs">UOM *</label>

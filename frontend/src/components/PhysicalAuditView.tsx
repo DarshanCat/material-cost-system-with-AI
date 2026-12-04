@@ -13,6 +13,7 @@ import { apiFetch, readApiError } from '../api/client';
 import { useReferenceData } from '../hooks/useReferenceData';
 import { ReferenceDataNotice } from './ReferenceDataNotice';
 import { hasPermission } from '../auth/permissions';
+import ItemCombobox from './ItemCombobox';
 
 interface PhysicalAuditViewProps {
   currentRole: UserRole;
@@ -417,17 +418,7 @@ export const PhysicalAuditView: React.FC<PhysicalAuditViewProps> = ({ currentRol
                     <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-end bg-slate-50 p-2 rounded">
                       <div className="col-span-5">
                         <label className="form-label text-xs">Material Item *</label>
-                        <select
-                          className="form-control text-xs"
-                          value={l.material_item_id}
-                          onChange={(e) => handleLineChange(idx, 'material_item_id', e.target.value)}
-                          required
-                        >
-                          <option value="">{refs.placeholder('items', '-- Select Material Item --')}</option>
-                          {items.map((it) => (
-                            <option key={it.id} value={it.id}>{it.item_code} - {it.name}</option>
-                          ))}
-                        </select>
+                        <ItemCombobox items={items} value={l.material_item_id} onChange={(v) => handleLineChange(idx, 'material_item_id', v)} placeholder={refs.placeholder('items', 'Type to search item...')} required />
                       </div>
                       <div className="col-span-2">
                         <label className="form-label text-xs">UOM *</label>
