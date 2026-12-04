@@ -42,6 +42,8 @@ class ItemLotsResponse(BaseModel):
     uom_code: Optional[str] = None
     master_method: str
     method: str
+    # True when issuing must name GRN lots (the server switch is on); the screen shows the lot picker only then.
+    lots_required: bool = False
     lots: List[StockLot]
     lots_remaining_total: Decimal
     item_balance: Decimal

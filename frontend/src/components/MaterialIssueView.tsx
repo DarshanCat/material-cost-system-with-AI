@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Plus, 
   CheckCircle, 
@@ -14,6 +14,9 @@ import { apiFetch, readApiError } from '../api/client';
 import { useReferenceData } from '../hooks/useReferenceData';
 import { ReferenceDataNotice } from './ReferenceDataNotice';
 import { hasPermission } from '../auth/permissions';
+import { IssueLotPicker } from './IssueLotPicker';
+import type { LotChoice } from './IssueLotPicker';
+import './IssueLotPicker.css';
 
 interface MaterialIssueViewProps {
   currentRole: UserRole;
@@ -47,9 +50,12 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
     uom_id: number | '';
     quantity: string;
     remarks: string;
+    lot?: LotChoice | null;
   }>>([
     { material_item_id: '', uom_id: '', quantity: '', remarks: '' }
   ]);
+  // Bumped when the server says a lot changed under us, so every picker reloads its balances.
+  const [lotReload, setLotReload] = useState<number>(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [formWarnings, setFormWarnings] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -147,10 +153,27 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
     setLines(updated);
   };
 
+  const handleLotChange = useCallback((idx: number, choice: LotChoice | null) => {
+    setLines((prev) => {
+      if (!prev[idx]) return prev;
+      const cur = prev[idx].lot ?? null;
+      if (JSON.stringify(cur) === JSON.stringify(choice)) return prev;
+      const next = [...prev];
+      next[idx] = { ...next[idx], lot: choice };
+      return next;
+    });
+  }, []);
+
   const handleCreateIssue = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setFormWarnings([]);
+
+    const blockedLine = lines.findIndex((l) => l.lot?.blocked);
+    if (blockedLine >= 0) {
+      setFormError(`Line ${blockedLine + 1}: ${lines[blockedLine].lot?.message || 'check the GRN lots'}`);
+      return;
+    }
 
     if (isFoundrySelected && !heatRefNo.trim()) {
       setFormError('Furnace Heat Reference is mandatory when issuing raw material to the Foundry. Please select or enter a heat number.');
@@ -166,6 +189,10 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
         uom_id: Number(l.uom_id),
         quantity: l.quantity,
         remarks: l.remarks || null,
+        // GRN lots (only present when lot selection is switched on and Stores changed something)
+        ...(l.lot?.method ? { method: l.lot.method } : {}),
+        ...(l.lot?.override_reason ? { override_reason: l.lot.override_reason } : {}),
+        ...(l.lot?.allocations ? { allocations: l.lot.allocations } : {}),
       }));
 
       const payload = {
@@ -185,7 +212,9 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
 
       const data = await res.json();
       if (!res.ok) {
-        setFormError(data.detail || 'Failed to create Issue Slip');
+        const detail = typeof data.detail === 'string' ? data.detail : '';
+        setFormError(detail || 'Failed to create Issue Slip');
+        if (res.status === 409 && /reload|lots/i.test(detail)) setLotReload((n) => n + 1);
       } else {
         if (data.validation_warnings && data.validation_warnings.length > 0) {
           setFormWarnings(data.validation_warnings);
@@ -423,6 +452,27 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
                 </tbody>
               </table>
 
+              {selectedIssue.lines.some((l) => (l.lots?.length ?? 0) > 0) && (
+                <>
+                  <h4 className="font-semibold mb-2">GRN Lots Used</h4>
+                  <div className="mb-4">
+                    {selectedIssue.lines.filter((l) => (l.lots?.length ?? 0) > 0).map((l) => (
+                      <div key={l.line_number} className="lots-slip-line">
+                        <strong>Line {l.line_number} · {l.item_code}</strong>{' '}
+                        <span className="lots-sub">({l.method_applied || 'FIFO'}{l.lots!.some((x) => x.recorded) ? '' : ', chosen on the draft, confirmed when issued'})</span>
+                        {l.lots!.some((x) => x.is_deviation) && <> <span className="lots-badge lots-badge--dev">DEVIATION</span></>}
+                        <ul>
+                          {l.lots!.map((x) => (
+                            <li key={x.lot_entry_id}><span className="lots-grn">{x.source_document_number}</span> — {Number(x.quantity)} {l.uom_code}</li>
+                          ))}
+                        </ul>
+                        {l.method_override_reason && <div className="lots-reason-text">Reason: {l.method_override_reason}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
               <h4 className="font-semibold mb-2">Audit History</h4>
               <div className="audit-timeline">
                 {selectedIssue.audit_logs?.map((log) => (
@@ -654,7 +704,8 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
                   </div>
 
                   {lines.map((l, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-end bg-slate-50 p-2 rounded">
+                    <div key={idx} className="mb-2 bg-slate-50 p-2 rounded">
+                    <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-6">
                         <label className="form-label text-xs">Material Item *</label>
                         <select
@@ -708,6 +759,16 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
                         )}
                       </div>
                     </div>
+                    {l.material_item_id !== '' && (
+                      <IssueLotPicker
+                        key={`${idx}-${l.material_item_id}`}
+                        itemId={Number(l.material_item_id)}
+                        quantity={l.quantity}
+                        reloadKey={lotReload}
+                        onChange={(c) => handleLotChange(idx, c)}
+                      />
+                    )}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -715,7 +776,7 @@ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRol
                 <button type="button" className="erp-btn btn-secondary" onClick={() => setShowModal(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="erp-btn btn-primary font-semibold" disabled={submitting || refs.unavailable}>
+                <button type="submit" className="erp-btn btn-primary font-semibold" disabled={submitting || refs.unavailable || lines.some((l) => l.lot?.blocked)}>
                   {submitting ? 'Issuing Materials...' : '⚡ Issue Materials (Direct to Stock Ledger)'}
                 </button>
               </div>

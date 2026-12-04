@@ -96,6 +96,12 @@ class MaterialIssueLineItem(Base):
     
     quantity: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
     remarks: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Issue Method & GRN Lots (Phase 2). Empty when the feature is off.
+    method_applied: Mapped[Optional[str]] = mapped_column(String(4), nullable=True)
+    method_override_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Stores' lot choice kept on a draft slip as JSON [{"lot_entry_id": n, "quantity": "x"}]; turned into
+    # append-only allocations when the slip is posted.
+    lot_selection: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     header = relationship("MaterialIssueHeader", back_populates="lines")
     material_item = relationship("MaterialItem")

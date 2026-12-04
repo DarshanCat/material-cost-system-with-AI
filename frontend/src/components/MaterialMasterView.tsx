@@ -16,6 +16,7 @@ import {
 import type { MaterialItem, Department, ItemHistory, UserRole } from '../types';
 import { apiFetch, readApiError } from '../api/client';
 import { hasPermission } from '../auth/permissions';
+import './IssueLotPicker.css';
 
 interface ItemCategoryOption {
   category: string;
@@ -55,6 +56,16 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
   const [statusReason, setStatusReason] = useState<string>('');
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusSaving, setStatusSaving] = useState<boolean>(false);
+  // Issue method (FIFO / LIFO): default order GRN lots are proposed in when this item is issued.
+  const [methodChoice, setMethodChoice] = useState<'FIFO' | 'LIFO'>('FIFO');
+  const [methodReason, setMethodReason] = useState<string>('');
+  const [methodError, setMethodError] = useState<string | null>(null);
+  const [methodSaving, setMethodSaving] = useState<boolean>(false);
+  useEffect(() => {
+    setMethodChoice(selectedItem?.issue_method ?? 'FIFO');
+    setMethodReason('');
+    setMethodError(null);
+  }, [selectedItem?.id, selectedItem?.issue_method]);
 
   // Retire / reactivate is limited to roles with item:update; requesting new items requires item_request:create.
   const canChangeStatus = hasPermission(currentRole, 'item:update');
@@ -194,6 +205,40 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
       setStatusError(`Network error: ${err.message}`);
     } finally {
       setStatusSaving(false);
+    }
+  };
+
+  const handleMethodChange = async () => {
+    if (!selectedItem) return;
+    setMethodError(null);
+    if (methodChoice === (selectedItem.issue_method ?? 'FIFO')) {
+      setMethodError('Pick the other method to change it.');
+      return;
+    }
+    if (methodReason.trim().length < 5) {
+      setMethodError('Give a reason (at least 5 characters); it is recorded permanently in the item history.');
+      return;
+    }
+    setMethodSaving(true);
+    try {
+      const res = await apiFetch(`/api/v1/items/${selectedItem.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issue_method: methodChoice, change_reason: methodReason.trim() }),
+      });
+      if (res.ok) {
+        const updated: MaterialItem = await res.json();
+        setSelectedItem(updated);
+        setMethodReason('');
+        loadHistory(updated.id);
+        fetchItems();
+      } else {
+        setMethodError(await readApiError(res, 'Could not change the issue method'));
+      }
+    } catch (err: any) {
+      setMethodError(`Network error: ${err.message}`);
+    } finally {
+      setMethodSaving(false);
     }
   };
 
@@ -435,6 +480,10 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
                   </span>
                 </div>
                 <div className="info-item">
+                  <span className="info-label">Issue Method (GRN lots)</span>
+                  <span className="info-val font-semibold">{selectedItem.issue_method ?? 'FIFO'}</span>
+                </div>
+                <div className="info-item">
                   <span className="info-label">Catalog Registration</span>
                   <span className="info-val text-xs text-muted">
                     {new Date(selectedItem.created_at).toLocaleString()}
@@ -518,6 +567,30 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
                     {convSaving ? 'Saving…' : 'Save conversion settings'}
                   </button>
                   <span className="text-xs text-muted"> Uses the reason below.</span>
+                </div>
+              )}
+
+              {canChangeStatus && (
+                <div className="form-group mt-3">
+                  <label className="form-label">
+                    Issue method — the order GRN lots are proposed in when this item is issued (affects future issues only)
+                  </label>
+                  <div className="lots-method-field">
+                    <select value={methodChoice} onChange={(e) => setMethodChoice(e.target.value as 'FIFO' | 'LIFO')} aria-label="Issue method">
+                      <option value="FIFO">FIFO — oldest GRN first</option>
+                      <option value="LIFO">LIFO — newest GRN first</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Reason for the change (recorded in the item history)"
+                      value={methodReason}
+                      onChange={(e) => setMethodReason(e.target.value)}
+                    />
+                    <button className="secondary-btn" onClick={handleMethodChange} disabled={methodSaving}>
+                      {methodSaving ? 'Saving…' : 'Save method'}
+                    </button>
+                  </div>
+                  {methodError && <span className="text-xs text-danger">{methodError}</span>}
                 </div>
               )}
 

@@ -22,6 +22,7 @@ from app.models.item import MaterialItem
 from app.models.uom import UOM
 from app.schemas.issue import MaterialIssueCreate
 from app.services.decimal_validator import validate_and_flag_quantity
+from app.services.lot_allocation_service import dump_selection
 from app.services.duplicate_detector import check_issue_slip_duplicate, check_duplicate_line_items
 from app.services.document_number_service import (
     DocumentType,
@@ -85,6 +86,10 @@ def create_material_issue(
         for w in qty_result.warnings:
             warnings.append(f"Line {idx} ({item.item_code}): {w}")
 
+        # GRN lot choice (only accepted when switched on); fail early on a draft, the posting re-checks under the lock
+        from app.services.lot_allocation_service import validate_line_at_creation
+        validate_line_at_creation(db, item, line, f"Line {idx} ({item.item_code})")
+
         validated_lines.append(line)
 
     # 2b. Check intra-document duplicate line items (non-blocking advisory warnings)
@@ -115,6 +120,9 @@ def create_material_issue(
                 uom_id=line.uom_id,
                 quantity=line.quantity,
                 remarks=line.remarks,
+                method_applied=(line.method or "").strip().upper() or None,
+                method_override_reason=(line.override_reason or "").strip() or None,
+                lot_selection=dump_selection(line.allocations) if line.allocations else None,
             )
             db.add(line_rec)
 

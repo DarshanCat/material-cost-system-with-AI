@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { HeatGrnTrace } from './HeatGrnTrace';
 import { 
   Flame, 
   Search, 
@@ -808,6 +809,7 @@ export const HeatMasterView: React.FC<HeatMasterViewProps> = ({ currentRole, onN
                       </div>
                     )}
                   </div>
+                  <HeatGrnTrace heat={selectedHeatForCost.normalized_heat_number || selectedHeatForCost.heat_number} />
                 </>
               ) : (
                 <div className="p-4 text-center text-xs text-slate-500">

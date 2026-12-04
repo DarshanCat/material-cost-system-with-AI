@@ -5,7 +5,7 @@ Material Issue API Endpoints.
 from typing import List, Optional
 from datetime import date
 from fastapi import APIRouter, Depends, Query, status, HTTPException
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload, object_session
 from sqlalchemy import select, desc
 
 from app.core.security import AuthenticatedUser, Permission, require_permission, UserRole
@@ -16,6 +16,8 @@ from app.schemas.issue import (
     MaterialIssueLineItemResponse,
     IssueAuditLogResponse,
     IssueStatusAction,
+    IssueDeviationReport,
+    HeatGrnTrace,
 )
 from app.models.issue import MaterialIssueHeader, MaterialIssueLineItem
 from app.services.issue_service import (
@@ -33,6 +35,8 @@ router = APIRouter()
 
 
 def _serialize_issue(header: MaterialIssueHeader, warnings: Optional[List[str]] = None) -> MaterialIssueResponse:
+    from app.services.lot_allocation_service import lots_for_lines
+    lots_by_line = lots_for_lines(object_session(header), header.lines)
     lines = []
     for l in header.lines:
         lines.append(
@@ -44,6 +48,9 @@ def _serialize_issue(header: MaterialIssueHeader, warnings: Optional[List[str]] 
                 uom_id=l.uom_id,
                 quantity=l.quantity,
                 remarks=l.remarks,
+                method_applied=l.method_applied,
+                method_override_reason=l.method_override_reason,
+                lots=lots_by_line.get(l.id, []),
                 item_code=l.material_item.item_code if l.material_item else None,
                 item_name=l.material_item.name if l.material_item else None,
                 uom_code=l.uom.code if l.uom else None,
@@ -103,6 +110,39 @@ def direct_issue_action(
     comments = action.comments if action else None
     issue = direct_issue_slip(db, issue_id, user.user_id, comments)
     return _serialize_issue(issue)
+
+
+@router.get(
+    "/heat-trace",
+    response_model=HeatGrnTrace,
+    summary="Which GRN lots the material issued to a furnace heat came from",
+)
+def heat_grn_trace_endpoint(
+    heat: str = Query(..., min_length=1, description="Heat number, with or without the H- prefix"),
+    db: Session = Depends(get_db),
+    _user: AuthenticatedUser = Depends(require_permission(Permission.ISSUE_READ)),
+):
+    """Every GRN lot (with supplier, invoice, rate and quantity) behind the material issued to this heat. Read only."""
+    from app.services.issue_report_service import heat_grn_trace
+    return heat_grn_trace(db, heat)
+
+
+@router.get(
+    "/deviations",
+    response_model=IssueDeviationReport,
+    summary="Report: issues where lots differ from the item's FIFO/LIFO proposal",
+)
+def issue_deviation_report(
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    item_id: Optional[int] = Query(None),
+    limit: int = Query(1000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    _user: AuthenticatedUser = Depends(require_permission(Permission.AUDIT_READ)),
+):
+    """Who issued which item from which GRN differently from the master method, and why. Management and Admin."""
+    from app.services.issue_report_service import deviation_report
+    return deviation_report(db, date_from=date_from, date_to=date_to, item_id=item_id, limit=limit)
 
 
 @router.get("/", response_model=List[MaterialIssueResponse])

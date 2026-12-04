@@ -351,6 +351,10 @@ def post_issue_to_ledger(
                 )
             available_by_item[item_id] = avail - line.quantity
 
+    # GRN lots (no-op unless ISSUE_LOT_ALLOCATION_ENABLED): decide and validate the lots BEFORE posting anything
+    from app.services.lot_allocation_service import plan_issue, record_issue
+    lot_plan = plan_issue(db, issue)
+
     posting_group = generate_posting_group_id("ISS", issue.id)
     created_entries: List[StockLedgerEntry] = []
 
@@ -382,6 +386,9 @@ def post_issue_to_ledger(
             target_date=issue.issue_date,
         )
         created_entries.append(entry)
+
+    # record which lots each line took, in this same transaction
+    record_issue(db, issue, lot_plan, created_entries)
 
     return created_entries
 
@@ -485,6 +492,8 @@ def post_waste_to_ledger(
             target_date=waste.disposition_date,
         )
         created_entries.append(entry)
+        from app.services.lot_allocation_service import allocate_outward_entry
+        allocate_outward_entry(db, entry)
 
     return created_entries
 
@@ -580,6 +589,8 @@ def post_audit_adjustment_to_ledger(
             target_date=audit.audit_date,
         )
         created_entries.append(entry)
+        from app.services.lot_allocation_service import allocate_outward_entry
+        allocate_outward_entry(db, entry)
 
     return created_entries
 
@@ -636,6 +647,10 @@ def _reverse_stock_ledger_entry(
                 detail=f"Cannot reverse inward entry: Current stock balance ({cur_bal}) is less than reversal quantity ({original.quantity_delta}). Would cause negative stock.",
             )
 
+    # An inward entry (lot) cannot be reversed while any of it has been issued (only checks when allocations exist)
+    from app.services.lot_allocation_service import ensure_lot_not_issued, restore_on_reversal
+    ensure_lot_not_issued(db, original)
+
     today = date.today()
     posting_group = generate_reversal_posting_group_id(original.entry_number)
 
@@ -666,6 +681,7 @@ def _reverse_stock_ledger_entry(
         create_fn=_create_reversal,
         target_date=today,
     )
+    restore_on_reversal(db, original, reversal_entry)  # gives the quantity back to the same lots (if any were recorded)
     db.commit()
     db.refresh(reversal_entry)
     return reversal_entry
@@ -737,6 +753,9 @@ def _reverse_grn(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"One or more ledger entries for GRN '{grn.grn_number}' have already been reversed.",
             )
+        from app.services.lot_allocation_service import ensure_lot_not_issued
+        for e in orig_entries:
+            ensure_lot_not_issued(db, e)
 
     # 3. Negative stock policy check with pessimistic item locks
     item_ids = [e.material_item_id for e in orig_entries if e.quantity_delta > Decimal("0.0000")]
@@ -798,6 +817,8 @@ def _reverse_grn(
             target_date=today,
         )
         created_reversals.append(rev_entry)
+        from app.services.lot_allocation_service import restore_on_reversal
+        restore_on_reversal(db, orig, rev_entry)
 
     # 5. Transition document status & log audit record
     prev_status = grn.status
@@ -935,6 +956,8 @@ def _reverse_material_issue(
             target_date=today,
         )
         created_reversals.append(rev_entry)
+        from app.services.lot_allocation_service import restore_on_reversal
+        restore_on_reversal(db, orig, rev_entry)
 
     # 5. Transition document status & log audit record
     prev_status = issue.status
@@ -1074,6 +1097,8 @@ def _reverse_waste_disposition(
             target_date=today,
         )
         created_reversals.append(rev_entry)
+        from app.services.lot_allocation_service import restore_on_reversal
+        restore_on_reversal(db, orig, rev_entry)
 
     # 5. Transition document status & log audit record
     prev_status = waste.status

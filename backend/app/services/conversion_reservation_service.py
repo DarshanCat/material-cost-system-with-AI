@@ -15,13 +15,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.issue_allocation import IssueLineAllocation
+from app.services.lot_allocation_service import is_enabled as lot_selection_enabled
 from app.models.item import MaterialItem
 from app.models.issue import MaterialIssueHeader
 from app.models.ledger import StockLedgerEntry
 from app.models.oms_conversion_reservation import CANCELLED, ISSUED, RESERVED, OmsConversionReservation
 from app.models.oms_part_link import OmsPartLink
 from app.schemas.conversion_stock import ReservationIn, ReservationOut
-from app.schemas.issue import MaterialIssueCreate, MaterialIssueLineItemCreate
+from app.schemas.issue import IssueLotPick, MaterialIssueCreate, MaterialIssueLineItemCreate
 from app.services.issue_service import create_material_issue
 from app.services.lot_service import list_item_lots
 
@@ -119,18 +120,30 @@ def issue_reservation(db: Session, reservation_id: int, receiving_department_id:
         raise HTTPException(status_code=409, detail="The lot no longer holds the reserved pieces (stock changed). Ask the Planner to re-plan.")
     remark = f"WO {row.oms_wo_number or row.oms_wo_id}" + (f" / OAR {row.oar_reference}" if row.oar_reference else "") \
         + f" / {lot.source_document_number}"
+    # When GRN lot selection is switched on, the normal issue posting records the lots itself, so hand it the RESERVED lot
+    # (the Planner's choice, not necessarily FIFO) and do not add a second allocation below.
+    lots_on = lot_selection_enabled()
+    pieces = Decimal(int(row.pieces))
     data = MaterialIssueCreate(
         issue_date=issue_date or date.today(),
         issuing_department_id=item.department_id,
         receiving_department_id=receiving_department_id,
         notes=f"Conversion material issued against reservation {row.id}: {remark}",
-        lines=[MaterialIssueLineItemCreate(line_number=1, material_item_id=item.id, uom_id=item.base_uom_id,
-                                           quantity=Decimal(int(row.pieces)), remarks=remark)],
+        lines=[MaterialIssueLineItemCreate(
+            line_number=1, material_item_id=item.id, uom_id=item.base_uom_id, quantity=pieces, remarks=remark,
+            allocations=[IssueLotPick(lot_entry_id=row.lot_entry_id, quantity=pieces)] if lots_on else None,
+            override_reason=f"Reserved lot for {remark}" if lots_on else None,
+        )],
     )
     header, _warn = create_material_issue(db, data, actor, auto_commit=False, direct_issue=True)
-    # Record which GRN lot the pieces came from, so the lot's remaining pieces go down (append-only allocation).
-    db.add(IssueLineAllocation(issue_line_id=header.lines[0].id, lot_entry_id=row.lot_entry_id, kind="ISSUE",
-                               quantity=Decimal(int(row.pieces)), rank_in_order=1, is_deviation=False))
+    if not lots_on:
+        # Record which GRN lot the pieces came from, so the lot's remaining pieces go down (append-only allocation).
+        outward = db.execute(select(StockLedgerEntry).where(
+            StockLedgerEntry.source_document_type == "ISSUE", StockLedgerEntry.source_line_id == header.lines[0].id,
+        )).scalars().one()
+        db.add(IssueLineAllocation(issue_line_id=header.lines[0].id, lot_entry_id=row.lot_entry_id,
+                                   consumer_entry_id=outward.id, kind="ISSUE", quantity=pieces, rank_in_order=1,
+                                   is_deviation=False))
     row.status = ISSUED
     row.issue_id = header.id
     row.issued_by, row.issued_at = actor, datetime.now(timezone.utc)

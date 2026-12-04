@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     ATTACHMENT_MAX_PER_DOCUMENT: int = 10
     # A GRN cannot be approved (stock added) until the Quality role has passed it.
     GRN_QA_REQUIRED: bool = True
+    # Issue Method & GRN Lots, Phase 2. OFF = issuing, waste and audit posting behave exactly as before.
+    # ON  = every issue line must name the GRN lots it takes stock from (proposed by the item's FIFO/LIFO method,
+    #       or chosen by Stores with a reason). Turn on only after the history backfill (Phase 4) has run.
+    ISSUE_LOT_ALLOCATION_ENABLED: bool = False
     # OMS -> MMS rejected-material notices. Off unless switched on; the caller is a Google service account whose
     # signed ID token (audience = OMS_NOTICE_AUDIENCE, normally this service's URL) must come from OMS_NOTICE_CALLER_EMAIL.
     OMS_NOTICE_ENABLED: bool = False

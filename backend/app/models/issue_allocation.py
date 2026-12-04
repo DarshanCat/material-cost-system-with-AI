@@ -9,6 +9,7 @@ Phase 1 of the Issue Method & GRN Lots design only creates this table; nothing w
 """
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Optional
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
@@ -22,8 +23,13 @@ class IssueLineAllocation(Base):
     __tablename__ = "issue_line_allocations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    issue_line_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("material_issue_line_items.id"), nullable=False, index=True
+    # Set for stock taken by a material issue line; empty for waste / audit decreases.
+    issue_line_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("material_issue_line_items.id"), nullable=True, index=True
+    )
+    # The outward (or reversal) stock ledger entry that took / gave back the stock. Always set.
+    consumer_entry_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stock_ledger_entries.id"), nullable=False, index=True
     )
     lot_entry_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("stock_ledger_entries.id"), nullable=False, index=True
@@ -32,6 +38,8 @@ class IssueLineAllocation(Base):
     quantity: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
     rank_in_order: Mapped[int] = mapped_column(Integer, nullable=False)
     is_deviation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # True for rows written by the one-time history backfill (past stock decreases assigned to lots by FIFO).
+    is_backfill: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

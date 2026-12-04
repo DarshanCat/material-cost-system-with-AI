@@ -25,6 +25,7 @@ export type ModuleId =
   | 'roles-responsibilities'
   | 'oms-rejections'
   | 'conversion-reservations'
+  | 'issue-deviations'
   | 'users';
 
 export type UserRole = 
@@ -85,6 +86,8 @@ export interface MaterialItem {
   is_active: boolean;
   is_conversion_material?: boolean;
   oms_part_number?: string | null;
+  /** Default order GRN lots are proposed in when this item is issued. */
+  issue_method?: 'FIFO' | 'LIFO';
   created_at: string;
   updated_at: string;
 }
@@ -409,6 +412,129 @@ export interface MaterialIssueLineItem {
   item_code?: string;
   item_name?: string;
   uom_code?: string;
+  method_applied?: string | null;
+  method_override_reason?: string | null;
+  /** GRN lots this line took (saved when posted) or Stores' draft choice. */
+  lots?: IssueLineLot[];
+}
+
+export interface IssueLineLot {
+  lot_entry_id: number;
+  source_document_number: string;
+  quantity: string | number;
+  rank?: number | null;
+  is_deviation?: boolean | null;
+  recorded: boolean;
+}
+
+/* ---- Issue Method & GRN lots ---- */
+
+export interface StockLotOms {
+  rejection_grn_number: string;
+  mrb_number: string;
+  work_order_number?: string | null;
+  part_number?: string | null;
+  heat_number?: string | null;
+  pieces: number;
+}
+
+export interface StockLot {
+  lot_entry_id: number;
+  entry_number: string;
+  source_document_type: string;
+  source_document_number: string;
+  movement_type: string;
+  received_date: string;
+  quantity_in: string;
+  quantity_remaining: string;
+  rate_ex_gst?: string | null;
+  qa_result?: string | null;
+  qa_warning: boolean;
+  rank: number;
+  oms?: StockLotOms | null;
+}
+
+export interface ItemLots {
+  item_id: number;
+  item_code: string;
+  item_name: string;
+  uom_code?: string | null;
+  master_method: 'FIFO' | 'LIFO';
+  method: 'FIFO' | 'LIFO';
+  lots_required: boolean;
+  lots: StockLot[];
+  lots_remaining_total: string;
+  item_balance: string;
+  lots_match_balance: boolean;
+  unallocated_quantity: string;
+}
+
+export interface IssueDeviationRow {
+  issue_id: number;
+  issue_slip_number: string;
+  issue_date: string;
+  status: string;
+  issued_by: string;
+  line_number: number;
+  item_id: number;
+  item_code: string;
+  item_name: string;
+  uom_code?: string | null;
+  lot_entry_id: number;
+  lot_number: string;
+  quantity: string;
+  method_applied?: string | null;
+  master_method: string;
+  reason?: string | null;
+  recorded_at: string;
+}
+
+export interface HeatGrnTraceRow {
+  issue_id: number;
+  issue_slip_number: string;
+  issue_date: string;
+  line_number: number;
+  item_id: number;
+  item_code: string;
+  item_name: string;
+  uom_code?: string | null;
+  lot_entry_id: number;
+  lot_number: string;
+  lot_source_type: string;
+  received_date: string;
+  supplier?: string | null;
+  vendor_invoice_no?: string | null;
+  quantity: string;
+  rate_ex_gst?: string | null;
+  lot_value?: string | null;
+  qa_result?: string | null;
+  is_deviation: boolean;
+  is_backfill: boolean;
+}
+
+export interface HeatUntracedLine {
+  issue_slip_number: string;
+  issue_date: string;
+  item_code: string;
+  item_name: string;
+  quantity: string;
+  uom_code?: string | null;
+}
+
+export interface HeatGrnTrace {
+  heat_number: string;
+  rows: HeatGrnTraceRow[];
+  untraced: HeatUntracedLine[];
+  traced_value: string;
+  rows_without_rate: number;
+}
+
+export interface IssueDeviationReport {
+  rows: IssueDeviationRow[];
+  slips: number;
+  lines: number;
+  total_quantity: string;
+  truncated: boolean;
 }
 
 export interface MaterialIssue {

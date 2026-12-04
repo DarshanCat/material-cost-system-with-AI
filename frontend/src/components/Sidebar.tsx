@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Workflow,
   RotateCcw,
+  AlertTriangle,
   Users,
   PackageCheck,
 } from 'lucide-react';
@@ -126,6 +127,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelectModule, 
       label: 'Material Issues',
       icon: <Flame size={18} />,
       badge: 'Active',
+    },
+    {
+      id: 'issue-deviations',
+      label: 'Issue Deviations',
+      icon: <AlertTriangle size={18} />,
+      badge: 'New',
     },
     {
       id: 'oms-rejections',

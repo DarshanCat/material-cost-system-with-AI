@@ -142,6 +142,8 @@ ROUTE_PERMISSIONS: dict[tuple[str, str], Permission | None] = {
     ("POST", "/api/v1/issues/"): P.ISSUE_CREATE,
     ("GET", "/api/v1/issues/"): P.ISSUE_READ,
     ("GET", "/api/v1/issues/{issue_id}"): P.ISSUE_READ,
+    ("GET", "/api/v1/issues/deviations"): P.AUDIT_READ,
+    ("GET", "/api/v1/issues/heat-trace"): P.ISSUE_READ,
     ("POST", "/api/v1/issues/{issue_id}/submit"): P.ISSUE_CREATE,
     ("POST", "/api/v1/issues/{issue_id}/approve"): P.ISSUE_APPROVE,
     ("POST", "/api/v1/issues/{issue_id}/cancel"): P.ISSUE_CREATE,

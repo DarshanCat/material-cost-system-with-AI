@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.grn import GRNHeader, GRNLineItem
 from app.models.issue_allocation import IssueLineAllocation
 from app.models.item import ISSUE_METHODS, MaterialItem
@@ -149,6 +150,7 @@ def list_item_lots(
         item_name=item.name,
         uom_code=item.base_uom.code if item.base_uom else None,
         master_method=item.issue_method,
+        lots_required=bool(settings.ISSUE_LOT_ALLOCATION_ENABLED),
         method=method,
         lots=lots,
         lots_remaining_total=total_remaining,

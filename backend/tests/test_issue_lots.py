@@ -64,8 +64,13 @@ def _issue_line(db, item, qty="1"):
 
 
 def _alloc(db, line, lot, qty, kind="ISSUE", rank=1):
-    a = IssueLineAllocation(issue_line_id=line.id, lot_entry_id=lot.id, kind=kind, quantity=Decimal(str(qty)),
-                            rank_in_order=rank)
+    # the outward (or reversal) ledger entry that took / gave back the stock
+    item = db.get(MaterialItem, lot.material_item_id)
+    consumer = _entry(db, item, -abs(Decimal(str(qty))) if kind == "ISSUE" else abs(Decimal(str(qty))),
+                      date(2026, 11, 30), movement=MovementType.OUTWARD_ISSUE if kind == "ISSUE" else MovementType.REVERSAL,
+                      doc_type=SourceDocumentType.ISSUE.value)
+    a = IssueLineAllocation(issue_line_id=line.id, lot_entry_id=lot.id, consumer_entry_id=consumer.id, kind=kind,
+                            quantity=Decimal(str(qty)), rank_in_order=rank)
     db.add(a)
     db.commit()
     return a
@@ -271,7 +276,7 @@ def test_allocation_check_constraints(db_session):
     a = _entry(db_session, it, 10, date(2026, 10, 1))
     ln = _issue_line(db_session, it)
     for kind, qty in (("ISSUE", -1), ("ISSUE", 0), ("REVERSAL", 1), ("OTHER", 1)):
-        db_session.add(IssueLineAllocation(issue_line_id=ln.id, lot_entry_id=a.id, kind=kind, quantity=Decimal(qty), rank_in_order=1))
+        db_session.add(IssueLineAllocation(issue_line_id=ln.id, lot_entry_id=a.id, consumer_entry_id=a.id, kind=kind, quantity=Decimal(qty), rank_in_order=1))
         with pytest.raises(IntegrityError):
             db_session.commit()
         db_session.rollback()

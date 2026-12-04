@@ -32,6 +32,7 @@ import { SignInModal } from './components/SignInModal';
 import { IdentityGate } from './components/IdentityGate';
 import { OmsRejectionsView } from './components/OmsRejectionsView';
 import { ConversionReservationsView } from './components/ConversionReservationsView';
+import { IssueDeviationsView } from './components/IssueDeviationsView';
 import { UserManagementView } from './components/UserManagementView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -556,6 +557,8 @@ export const App: React.FC = () => {
 
       case 'conversion-reservations':
         return <ConversionReservationsView currentRole={activeRole} />;
+      case 'issue-deviations':
+        return <IssueDeviationsView currentRole={activeRole} />;
 
       case 'users':
         return <UserManagementView currentRole={activeRole} currentUserId={activeUserId} />;

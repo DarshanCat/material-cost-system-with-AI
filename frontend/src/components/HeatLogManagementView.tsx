@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { HeatGrnTrace } from './HeatGrnTrace';
 import { 
   Flame, 
   Search, 
@@ -1390,6 +1391,8 @@ export const HeatLogManagementView: React.FC<HeatLogManagementViewProps> = ({ cu
                     </div>
                   )}
                 </div>
+
+                <HeatGrnTrace heat={selectedHeat.normalized_heat_number || selectedHeat.heat_number} />
 
                 {/* Furnace Charge Mix Breakdown Table with % of Charge */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
