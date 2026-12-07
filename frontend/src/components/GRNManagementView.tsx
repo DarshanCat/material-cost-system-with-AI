@@ -106,6 +106,8 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [approvedPOs, setApprovedPOs] = useState<any[]>([]);
   const [selectedPOId, setSelectedPOId] = useState<number | ''>('');
+  // PO number typed by hand when the material arrives without a PO raised in this system
+  const [manualPoNumber, setManualPoNumber] = useState<string>('');
 
   const fetchApprovedPOs = async () => {
     try {
@@ -157,6 +159,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
       setSelectedPOId('');
       return;
     }
+    setManualPoNumber('');
     const pid = Number(poIdStr);
     setSelectedPOId(pid);
     const po = approvedPOs.find((p) => p.id === pid);
@@ -228,6 +231,9 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
         vendor_invoice_no: invoiceNo || null,
         invoice_date: invoiceDate || null,
         notes: notes || null,
+        reference_document: selectedPOId
+          ? (approvedPOs.find((p) => p.id === selectedPOId)?.po_number || null)
+          : (manualPoNumber.trim() || null),
         lines: payloadLines,
       };
 
@@ -257,6 +263,8 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
         fetchGRNs();
         setShowModal(false);
         // Reset form
+        setManualPoNumber('');
+        setSelectedPOId('');
         setLines([{ material_item_id: '', uom_id: '', quantity: '', rate_ex_gst: '', gst_percent: '18', weight_kg: '', remarks: '' }]);
       }
     } catch (err: any) {
@@ -388,7 +396,8 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
     const matchesSearch = 
       g.grn_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (g.vendor_name && g.vendor_name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (g.vendor_invoice_no && g.vendor_invoice_no.toLowerCase().includes(searchTerm.toLowerCase()));
+      (g.vendor_invoice_no && g.vendor_invoice_no.toLowerCase().includes(searchTerm.toLowerCase())) ||
+      (g.reference_document && g.reference_document.toLowerCase().includes(searchTerm.toLowerCase()));
     return matchesStatus && matchesSearch;
   });
 
@@ -627,6 +636,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
                 <div><strong>Status:</strong> {selectedGRN.status}</div>
                 <div><strong>Vendor:</strong> {selectedGRN.vendor_name || 'N/A'}</div>
                 <div><strong>Invoice #:</strong> {selectedGRN.vendor_invoice_no || 'N/A'}</div>
+                <div><strong>PO #:</strong> {selectedGRN.reference_document || 'No PO'}</div>
                 <div><strong>Invoice Date:</strong> {selectedGRN.invoice_date || 'N/A'}</div>
               </div>
 
@@ -796,6 +806,19 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
                       </select>
                     </div>
                   </div>
+                  {!selectedPOId && (
+                    <div className="mt-3">
+                      <label className="form-label">PO Number (type it in if the material came with a PO)</label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        maxLength={100}
+                        placeholder="e.g. customer / vendor PO number, leave empty if there is none"
+                        value={manualPoNumber}
+                        onChange={(e) => setManualPoNumber(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-3 gap-3 mb-4">
