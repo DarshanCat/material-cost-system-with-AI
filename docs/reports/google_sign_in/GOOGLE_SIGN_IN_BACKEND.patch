@@ -1,0 +1,656 @@
+diff --git a/backend/app/core/iap_auth.py b/backend/app/core/iap_auth.py
+new file mode 100644
+index 0000000..7bd77e1
+--- /dev/null
++++ b/backend/app/core/iap_auth.py
+@@ -0,0 +1,150 @@
++"""
++Google Identity-Aware Proxy (IAP) authentication provider (AUTH_PROVIDER=iap).
++
++IAP sits in front of the service and signs every request it lets through with a short-lived JWT in the
++`X-Goog-IAP-JWT-Assertion` header. This provider trusts ONLY that signed token:
++  * the signature must verify against Google's published IAP keys (ES256, matched by `kid`);
++  * `iss` must be https://cloud.google.com/iap, `aud` must equal IAP_AUDIENCE, and the token must not be expired;
++  * the verified e-mail must be in the administrator-controlled IAP_ROLE_MAP, which assigns exactly one of
++    the five application roles. An unknown e-mail is not authenticated.
++The unsigned `X-Goog-Authenticated-User-*` headers are never read, because they can be forged if IAP is bypassed.
++Any failure returns "not authenticated" (the caller answers 401); nothing falls back to a default identity.
++
++IAP_ROLE_MAP is JSON, either {"user@example.com": "Stores"} or
++{"user@example.com": {"role": "Stores", "department": "General/Stores"}}.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++import threading
++import time
++from typing import Any, Callable, Mapping, Optional
++
++import httpx
++import jwt
++from fastapi import Request
++
++from app.core.security import AuthenticatedUser, UserRole
++
++logger = logging.getLogger("vspl.auth.iap")
++
++IAP_HEADER = "x-goog-iap-jwt-assertion"
++IAP_ISSUER = "https://cloud.google.com/iap"
++IAP_KEYS_URL = "https://www.gstatic.com/iap/verify/public_key-jwk"
++IAP_ALGORITHM = "ES256"
++
++_KEY_CACHE_SECONDS = 3600
++_MIN_REFRESH_SECONDS = 60  # an unknown key id triggers at most one refresh per minute
++_CLOCK_LEEWAY_SECONDS = 30
++
++# Default department label when the role map only gives a role.
++_DEFAULT_DEPARTMENT = {
++    UserRole.STORES: "General/Stores",
++    UserRole.FOUNDRY: "Foundry",
++    UserRole.PURCHASE: "Purchase",
++    UserRole.MANAGEMENT: "Management",
++    UserRole.ADMIN: "Admin",
++}
++
++KeyLoader = Callable[[], Mapping[str, Any]]
++
++
++class IapConfigurationError(RuntimeError):
++    pass
++
++
++def parse_role_map(raw: str) -> dict[str, tuple[UserRole, str]]:
++    """Parse IAP_ROLE_MAP into {lower-case e-mail: (role, department)}. Raises on anything malformed."""
++    if not raw or not raw.strip():
++        raise IapConfigurationError("IAP_ROLE_MAP is empty; no one could be authenticated.")
++    try:
++        data = json.loads(raw)
++    except json.JSONDecodeError as exc:
++        raise IapConfigurationError(f"IAP_ROLE_MAP is not valid JSON: {exc.msg}") from exc
++    if not isinstance(data, dict) or not data:
++        raise IapConfigurationError("IAP_ROLE_MAP must be a non-empty JSON object of e-mail to role.")
++    result: dict[str, tuple[UserRole, str]] = {}
++    for email, entry in data.items():
++        key = str(email).strip().lower()
++        if "@" not in key:
++            raise IapConfigurationError(f"IAP_ROLE_MAP key is not an e-mail address: {email!r}")
++        role_name = entry.get("role") if isinstance(entry, dict) else entry
++        try:
++            role = UserRole(role_name)
++        except ValueError as exc:
++            raise IapConfigurationError(f"IAP_ROLE_MAP gives {email!r} an unknown role {role_name!r}") from exc
++        department = str(entry.get("department")) if isinstance(entry, dict) and entry.get("department") else _DEFAULT_DEPARTMENT[role]
++        result[key] = (role, department)
++    return result
++
++
++def _fetch_google_keys() -> Mapping[str, Any]:
++    response = httpx.get(IAP_KEYS_URL, timeout=5.0)
++    response.raise_for_status()
++    return {k["kid"]: k for k in response.json().get("keys", []) if "kid" in k}
++
++
++class IapProvider:
++    name = "iap"
++
++    def __init__(self, audience: str, role_map: Mapping[str, tuple[UserRole, str]], key_loader: Optional[KeyLoader] = None):
++        if not audience:
++            raise IapConfigurationError("IAP_AUDIENCE is not set.")
++        if not role_map:
++            raise IapConfigurationError("IAP role map is empty.")
++        self._audience = audience
++        self._role_map = dict(role_map)
++        self._key_loader = key_loader or _fetch_google_keys
++        self._lock = threading.Lock()
++        self._keys: Mapping[str, Any] = {}
++        self._loaded_at = 0.0
++
++    def _get_key(self, kid: str):
++        now = time.time()
++        with self._lock:
++            stale = now - self._loaded_at > _KEY_CACHE_SECONDS
++            unknown = kid not in self._keys
++            can_refresh = now - self._loaded_at >= _MIN_REFRESH_SECONDS
++            if (stale or unknown) and (can_refresh or not self._keys):
++                try:
++                    self._keys = dict(self._key_loader())
++                    self._loaded_at = now
++                except Exception as exc:  # noqa: BLE001 - fail closed on any key-fetch problem
++                    logger.warning("Could not load IAP public keys: %s", exc.__class__.__name__)
++                    self._loaded_at = now - _KEY_CACHE_SECONDS + _MIN_REFRESH_SECONDS
++            jwk = self._keys.get(kid)
++        if jwk is None:
++            return None
++        return jwt.PyJWK(dict(jwk)).key
++
++    def authenticate(self, request: Request) -> Optional[AuthenticatedUser]:
++        token = request.headers.get(IAP_HEADER, "").strip()
++        if not token:
++            return None
++        try:
++            header = jwt.get_unverified_header(token)
++            if header.get("alg") != IAP_ALGORITHM or not header.get("kid"):
++                return None
++            key = self._get_key(str(header["kid"]))
++            if key is None:
++                return None
++            claims = jwt.decode(
++                token,
++                key,
++                algorithms=[IAP_ALGORITHM],
++                audience=self._audience,
++                issuer=IAP_ISSUER,
++                leeway=_CLOCK_LEEWAY_SECONDS,
++                options={"require": ["exp", "iat", "aud", "iss", "email"]},
++            )
++            email = str(claims["email"]).strip().lower()
++            mapped = self._role_map.get(email)
++            if mapped is None:
++                logger.warning("IAP user is signed in to Google but has no application role.")
++                return None
++            role, department = mapped
++            return AuthenticatedUser(user_id=email, role=role, department=department)
++        except Exception:  # noqa: BLE001 - any verification problem means "not authenticated"
++            return None
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index 960f59e..fe42edd 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -18,6 +18,15 @@ class Settings(BaseSettings):
+     # "none" (fail-closed: all protected routes 401) or "dev" (development/test only).
+     # The production provider (JWT / Entra ID / session) is pending IT Head approval.
+     AUTH_PROVIDER: str = "dev"
++    # Google Identity-Aware Proxy (AUTH_PROVIDER=iap): the expected token audience, for Cloud Run
++    # "/projects/<PROJECT_NUMBER>/locations/<REGION>/services/<SERVICE>", and the JSON map of
++    # e-mail to application role. See app/core/iap_auth.py.
++    IAP_AUDIENCE: str = ""
++    IAP_ROLE_MAP: str = ""
++    # Interactive API documentation is off in production unless explicitly enabled.
++    ENABLE_API_DOCS: bool | None = None
++    # Directory with the built frontend. When set, the backend serves it (single-origin deployment).
++    FRONTEND_DIST_DIR: str = ""
+     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
+     ALLOWED_ORIGINS: Union[List[str], str] = [
+         "http://localhost:5173",
+diff --git a/backend/app/core/auth.py b/backend/app/core/auth.py
+index 70726eb..ea79ca2 100644
+--- a/backend/app/core/auth.py
++++ b/backend/app/core/auth.py
+@@ -177,12 +177,33 @@ class DevTokenProvider:
+             return None
+ 
+ 
++_IAP_PROVIDER_CACHE: dict = {}
++
++
++def _build_iap_provider():
++    """Build (and cache) the Google IAP provider. Imported lazily so other providers need no extra packages."""
++    key = (settings.IAP_AUDIENCE, settings.IAP_ROLE_MAP)
++    cached = _IAP_PROVIDER_CACHE.get("provider")
++    if cached is not None and _IAP_PROVIDER_CACHE.get("key") == key:
++        return cached
++    from app.core.iap_auth import IapProvider, parse_role_map
++
++    provider = IapProvider(settings.IAP_AUDIENCE, parse_role_map(settings.IAP_ROLE_MAP))
++    _IAP_PROVIDER_CACHE.update(provider=provider, key=key)
++    return provider
++
++
+ def get_auth_provider() -> AuthProvider:
+     """Resolve the configured provider. Anything unrecognised or unsafe resolves to fail-closed."""
+     if settings.AUTH_PROVIDER == "dev":
+         if settings.ENVIRONMENT in DEV_PROVIDER_ALLOWED_ENVIRONMENTS:
+             return DevTokenProvider()
+         logger.error("AUTH_PROVIDER=dev is not permitted in ENVIRONMENT=%s; denying all access.", settings.ENVIRONMENT)
++    elif settings.AUTH_PROVIDER == "iap":
++        try:
++            return _build_iap_provider()
++        except Exception as exc:  # noqa: BLE001 - a broken IAP configuration must never authenticate anyone
++            logger.error("AUTH_PROVIDER=iap is misconfigured (%s); denying all access.", exc.__class__.__name__)
+     return NoAuthProvider()
+ 
+ 
+@@ -205,7 +226,19 @@ def validate_security_configuration() -> None:
+             raise RuntimeError("Refusing to start: AUTH_PROVIDER=dev is not allowed in production.")
+         if settings.SECRET_KEY == DEFAULT_SECRET_KEY:
+             raise RuntimeError("Refusing to start: SECRET_KEY is the insecure default in production.")
+-    if settings.AUTH_PROVIDER not in ("none", "dev"):
++    if settings.AUTH_PROVIDER == "iap":
++        # A half-configured IAP provider must stop the service from starting, in every environment.
++        from app.core.iap_auth import IapConfigurationError, parse_role_map
++
++        if not settings.IAP_AUDIENCE:
++            raise RuntimeError("Refusing to start: AUTH_PROVIDER=iap requires IAP_AUDIENCE.")
++        try:
++            parse_role_map(settings.IAP_ROLE_MAP)
++        except IapConfigurationError as exc:
++            raise RuntimeError(f"Refusing to start: {exc}") from exc
++        if settings.ENVIRONMENT == "production" and settings.SECRET_KEY == DEFAULT_SECRET_KEY:
++            raise RuntimeError("Refusing to start: SECRET_KEY is the insecure default in production.")
++    elif settings.AUTH_PROVIDER not in ("none", "dev"):
+         logger.error("Unknown AUTH_PROVIDER '%s'; all protected routes will return 401.", settings.AUTH_PROVIDER)
+     if get_auth_provider().name == "none":
+         logger.warning("No authentication provider is active: every protected route returns HTTP 401.")
+@@ -297,6 +330,13 @@ DEV_CREDENTIALS = {
+ 
+ @router.post("/login", response_model=DevLoginResponse, summary="Credential sign-in")
+ def credential_login(payload: LoginRequest) -> DevLoginResponse:
++    # The built-in development credentials work only while the development provider is active; with any other
++    # provider (none, iap) credential sign-in is not configured.
++    if get_auth_provider().name != "dev":
++        raise HTTPException(
++            status_code=status.HTTP_501_NOT_IMPLEMENTED,
++            detail="Credential-based login is not configured on this backend. Production identity provider approval is pending.",
++        )
+     user_key = payload.username.strip().lower()
+     if user_key in DEV_CREDENTIALS:
+         expected_pw, role = DEV_CREDENTIALS[user_key]
+@@ -320,6 +360,12 @@ def logout(
+     header = request.headers.get("Authorization", "")
+     _, _, token = header.partition(" ")
+     stripped = token.strip()
++    if not stripped:
++        # No bearer token to revoke (for example Google IAP sign-in): the session is ended by IAP itself.
++        return LogoutResponse(
++            revoked=False,
++            message="No bearer token to revoke. Sign out of your Google account session through the proxy.",
++        )
+     exp: Optional[int] = None
+     jti: Optional[str] = None
+     try:
+diff --git a/backend/app/main.py b/backend/app/main.py
+index a03d633..b01014a 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1,8 +1,9 @@
+ from contextlib import asynccontextmanager
+ import logging
+-from fastapi import FastAPI
++from pathlib import Path
++from fastapi import FastAPI, HTTPException, Request
+ from fastapi.middleware.cors import CORSMiddleware
+-from fastapi.responses import RedirectResponse
++from fastapi.responses import FileResponse, RedirectResponse
+ 
+ from app.core.config import settings
+ from app.core.auth import validate_security_configuration
+@@ -27,6 +28,9 @@ async def lifespan(app: FastAPI):
+     logger.info(f"Shutting down {settings.PROJECT_NAME}")
+ 
+ 
++# Interactive documentation exposes the full API surface; it is off in production unless explicitly enabled.
++_docs_enabled = settings.ENABLE_API_DOCS if settings.ENABLE_API_DOCS is not None else settings.ENVIRONMENT != "production"
++
+ app = FastAPI(
+     title=settings.PROJECT_NAME,
+     description=(
+@@ -35,12 +39,26 @@ app = FastAPI(
+         "inventory ledgers, heat log reconciliations, and weighted-average costing."
+     ),
+     version="0.1.0",
+-    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+-    docs_url="/docs",
+-    redoc_url="/redoc",
++    openapi_url=f"{settings.API_V1_STR}/openapi.json" if _docs_enabled else None,
++    docs_url="/docs" if _docs_enabled else None,
++    redoc_url="/redoc" if _docs_enabled else None,
+     lifespan=lifespan,
+ )
+ 
++
++@app.middleware("http")
++async def security_headers(request: Request, call_next):
++    """Baseline response hardening: no content sniffing or framing, no caching of API data, HSTS in production."""
++    response = await call_next(request)
++    response.headers.setdefault("X-Content-Type-Options", "nosniff")
++    response.headers.setdefault("X-Frame-Options", "DENY")
++    response.headers.setdefault("Referrer-Policy", "same-origin")
++    if request.url.path.startswith(settings.API_V1_STR):
++        response.headers.setdefault("Cache-Control", "no-store")
++    if settings.ENVIRONMENT == "production":
++        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
++    return response
++
+ # Configure CORS
+ origins = settings.ALLOWED_ORIGINS if isinstance(settings.ALLOWED_ORIGINS, list) else ["*"]
+ app.add_middleware(
+@@ -55,13 +73,32 @@ app.add_middleware(
+ app.include_router(api_router, prefix=settings.API_V1_STR)
+ 
+ 
+-@app.get("/", include_in_schema=False)
+-def root():
+-    """Redirect root path to interactive Swagger documentation."""
+-    return RedirectResponse(url="/docs")
++_frontend_dist = Path(settings.FRONTEND_DIST_DIR).resolve() if settings.FRONTEND_DIST_DIR else None
++_serve_frontend = bool(_frontend_dist and (_frontend_dist / "index.html").is_file())
++
++if not _serve_frontend:
++
++    @app.get("/", include_in_schema=False)
++    def root():
++        """Redirect root path to interactive Swagger documentation."""
++        return RedirectResponse(url="/docs")
+ 
+ 
+ @app.get("/health", include_in_schema=False)
+ def health_redirect():
+     """Convenience redirect from /health to /api/v1/health."""
+     return RedirectResponse(url=f"{settings.API_V1_STR}/health")
++
++
++if _serve_frontend:
++
++    @app.get("/{full_path:path}", include_in_schema=False)
++    def serve_frontend(full_path: str):
++        """Serve the built single-page frontend. Unknown /api paths stay 404; files outside the folder are refused."""
++        if full_path == "api" or full_path.startswith("api/"):
++            raise HTTPException(status_code=404, detail="Not found")
++        if full_path:
++            candidate = (_frontend_dist / full_path).resolve()
++            if candidate.is_file() and _frontend_dist in candidate.parents:
++                return FileResponse(candidate)
++        return FileResponse(_frontend_dist / "index.html")
+diff --git a/backend/requirements.txt b/backend/requirements.txt
+index 1aab15a..67e579c 100644
+--- a/backend/requirements.txt
++++ b/backend/requirements.txt
+@@ -10,3 +10,4 @@ pytest>=8.3.0
+ python-dotenv>=1.0.0
+ openpyxl>=3.1.5
+ python-multipart>=0.0.20
++PyJWT[crypto]>=2.8.0
+diff --git a/backend/tests/test_iap_auth.py b/backend/tests/test_iap_auth.py
+new file mode 100644
+index 0000000..1183b0e
+--- /dev/null
++++ b/backend/tests/test_iap_auth.py
+@@ -0,0 +1,286 @@
++"""
++Google IAP authentication provider (AUTH_PROVIDER=iap): signature, claims, role mapping, fail-closed behaviour,
++startup validation, and the production hardening added with it (docs off, security headers, single-origin frontend).
++"""
++
++import json
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++import jwt
++import pytest
++from cryptography.hazmat.primitives.asymmetric import ec
++from fastapi.testclient import TestClient
++
++import app.core.auth as auth_module
++from app.core.config import settings
++from app.core.iap_auth import IAP_ISSUER, IapConfigurationError, IapProvider, parse_role_map
++
++BACKEND_DIR = Path(__file__).resolve().parents[1]
++AUDIENCE = "/projects/123456789/locations/asia-south1/services/vspl-mms"
++KID = "test-key-1"
++
++ROLE_MAP_JSON = json.dumps(
++    {
++        "Stores.User@Example.com": "Stores",
++        "mgmt@example.com": {"role": "Management", "department": "Plant Head"},
++        "admin@example.com": "Admin",
++    }
++)
++
++
++@pytest.fixture(scope="module")
++def keypair():
++    return ec.generate_private_key(ec.SECP256R1())
++
++
++def _jwk(private_key, kid=KID):
++    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(private_key.public_key()))
++    jwk.update({"kid": kid, "alg": "ES256", "use": "sig"})
++    return jwk
++
++
++def _token(private_key, *, email="stores.user@example.com", aud=AUDIENCE, iss=IAP_ISSUER, exp_delta=600, kid=KID, extra=None, drop=()):
++    now = int(time.time())
++    claims = {"iss": iss, "aud": aud, "iat": now, "exp": now + exp_delta, "email": email, "sub": "accounts.google.com:1"}
++    claims.update(extra or {})
++    for key in drop:
++        claims.pop(key, None)
++    return jwt.encode(claims, private_key, algorithm="ES256", headers={"kid": kid})
++
++
++@pytest.fixture
++def iap_client(anon_client: TestClient, keypair, monkeypatch):
++    """The application in IAP mode, with Google's keys replaced by a test key set."""
++    calls = {"loads": 0}
++
++    def loader():
++        calls["loads"] += 1
++        return {KID: _jwk(keypair)}
++
++    provider = IapProvider(AUDIENCE, parse_role_map(ROLE_MAP_JSON), key_loader=loader)
++    monkeypatch.setattr(settings, "AUTH_PROVIDER", "iap")
++    monkeypatch.setattr(auth_module, "_build_iap_provider", lambda: provider)
++    anon_client.iap_calls = calls
++    anon_client.iap_provider = provider
++    return anon_client
++
++
++def _me(client, token=None, headers=None):
++    hdrs = dict(headers or {})
++    if token:
++        hdrs["X-Goog-IAP-JWT-Assertion"] = token
++    return client.get("/api/v1/auth/me", headers=hdrs)
++
++
++def test_valid_token_authenticates_and_maps_role(iap_client, keypair):
++    res = _me(iap_client, _token(keypair))
++    assert res.status_code == 200
++    assert res.json() == {"user_id": "stores.user@example.com", "role": "Stores", "department": "General/Stores"}
++
++
++def test_role_map_entry_can_carry_a_department(iap_client, keypair):
++    res = _me(iap_client, _token(keypair, email="mgmt@example.com"))
++    assert res.status_code == 200
++    assert res.json()["role"] == "Management" and res.json()["department"] == "Plant Head"
++
++
++@pytest.mark.parametrize(
++    "label,kwargs",
++    [
++        ("wrong audience", {"aud": "/projects/1/locations/x/services/other"}),
++        ("wrong issuer", {"iss": "https://accounts.google.com"}),
++        ("expired", {"exp_delta": -3600}),
++        ("missing email claim", {"drop": ("email",)}),
++        ("missing issued-at claim", {"drop": ("iat",)}),
++        ("e-mail not in the role map", {"email": "stranger@example.com"}),
++        ("unknown key id", {"kid": "not-a-google-key"}),
++    ],
++)
++def test_invalid_tokens_are_not_authenticated(iap_client, keypair, label, kwargs):
++    assert _me(iap_client, _token(keypair, **kwargs)).status_code == 401, label
++
++
++def test_tampered_payload_is_rejected(iap_client, keypair):
++    header, payload, signature = _token(keypair).split(".")
++    forged = jwt.utils.base64url_encode(json.dumps({"iss": IAP_ISSUER, "aud": AUDIENCE, "iat": 1, "exp": 4102444800, "email": "admin@example.com"}).encode()).decode()
++    assert _me(iap_client, ".".join([header, forged, signature])).status_code == 401
++
++
++def test_token_signed_by_another_key_is_rejected(iap_client):
++    other = ec.generate_private_key(ec.SECP256R1())
++    assert _me(iap_client, _token(other)).status_code == 401
++
++
++def test_algorithm_confusion_and_none_are_rejected(iap_client, keypair):
++    # A symmetric (HS256) token carrying the right key id, and an unsigned token with alg=none: only ES256 is accepted.
++    now = int(time.time())
++    claims = {"iss": IAP_ISSUER, "aud": AUDIENCE, "iat": now, "exp": now + 600, "email": "admin@example.com"}
++    hs256 = jwt.encode(claims, "x" * 40, algorithm="HS256", headers={"kid": KID})
++    assert _me(iap_client, hs256).status_code == 401
++    none_token = ".".join(
++        [
++            jwt.utils.base64url_encode(json.dumps({"alg": "none", "kid": KID}).encode()).decode(),
++            jwt.utils.base64url_encode(json.dumps(claims).encode()).decode(),
++            "",
++        ]
++    )
++    assert _me(iap_client, none_token).status_code == 401
++
++
++def test_no_header_and_garbage_header_are_not_authenticated(iap_client):
++    assert _me(iap_client).status_code == 401
++    assert _me(iap_client, "garbage").status_code == 401
++    assert _me(iap_client, "a.b.c").status_code == 401
++
++
++def test_unsigned_google_identity_headers_are_never_trusted(iap_client, keypair):
++    spoof = {"X-Goog-Authenticated-User-Email": "accounts.google.com:admin@example.com", "X-Goog-Authenticated-User-Id": "1"}
++    assert _me(iap_client, headers=spoof).status_code == 401
++    # A valid Stores token plus a spoofed Admin header is still Stores.
++    res = _me(iap_client, _token(keypair), headers=spoof)
++    assert res.status_code == 200 and res.json()["role"] == "Stores"
++
++
++def test_development_tokens_and_login_do_not_work_in_iap_mode(iap_client):
++    assert iap_client.post("/api/v1/auth/dev-login", json={"role": "Admin"}).status_code == 404
++    status = iap_client.get("/api/v1/auth/status").json()
++    assert status == {"provider": "iap", "login_available": False}
++    assert iap_client.post("/api/v1/auth/login", json={"username": "a", "password": "b"}).status_code == 501
++
++
++def test_key_loader_failure_fails_closed(anon_client: TestClient, keypair, monkeypatch):
++    def broken():
++        raise RuntimeError("network down")
++
++    provider = IapProvider(AUDIENCE, parse_role_map(ROLE_MAP_JSON), key_loader=broken)
++    monkeypatch.setattr(settings, "AUTH_PROVIDER", "iap")
++    monkeypatch.setattr(auth_module, "_build_iap_provider", lambda: provider)
++    assert _me(anon_client, _token(keypair)).status_code == 401
++
++
++def test_unknown_key_id_does_not_trigger_unbounded_key_refreshes(iap_client, keypair):
++    for _ in range(5):
++        assert _me(iap_client, _token(keypair, kid="rotated-away")).status_code == 401
++    assert iap_client.iap_calls["loads"] <= 2
++
++
++def test_roles_are_enforced_end_to_end(iap_client, keypair):
++    stores = _token(keypair)
++    mgmt = _token(keypair, email="mgmt@example.com")
++    assert iap_client.get("/api/v1/costing/runs", headers={"X-Goog-IAP-JWT-Assertion": stores}).status_code == 403
++    assert iap_client.get("/api/v1/costing/runs", headers={"X-Goog-IAP-JWT-Assertion": mgmt}).status_code == 200
++    assert iap_client.get("/api/v1/health/db-check").status_code == 401
++
++
++def test_logout_without_a_bearer_token_does_not_fake_a_revocation(iap_client, keypair):
++    res = iap_client.post("/api/v1/auth/logout", headers={"X-Goog-IAP-JWT-Assertion": _token(keypair)})
++    assert res.status_code == 200 and res.json()["revoked"] is False
++
++
++# ---------------------------------------------------------------------------------------------------------
++# Role map and startup validation
++# ---------------------------------------------------------------------------------------------------------
++
++def test_role_map_parsing_normalises_e_mail_case():
++    parsed = parse_role_map(ROLE_MAP_JSON)
++    assert set(parsed) == {"stores.user@example.com", "mgmt@example.com", "admin@example.com"}
++
++
++@pytest.mark.parametrize(
++    "raw",
++    ["", "   ", "not json", "[]", "{}", '{"nobody": "Stores"}', '{"a@example.com": "Superuser"}', '{"a@example.com": 5}'],
++)
++def test_malformed_role_maps_are_refused(raw):
++    with pytest.raises(IapConfigurationError):
++        parse_role_map(raw)
++
++
++def test_startup_refuses_a_half_configured_iap_provider(monkeypatch):
++    monkeypatch.setattr(settings, "AUTH_PROVIDER", "iap")
++    monkeypatch.setattr(settings, "IAP_ROLE_MAP", ROLE_MAP_JSON)
++    monkeypatch.setattr(settings, "IAP_AUDIENCE", "")
++    with pytest.raises(RuntimeError, match="IAP_AUDIENCE"):
++        auth_module.validate_security_configuration()
++    monkeypatch.setattr(settings, "IAP_AUDIENCE", AUDIENCE)
++    monkeypatch.setattr(settings, "IAP_ROLE_MAP", "")
++    with pytest.raises(RuntimeError, match="IAP_ROLE_MAP"):
++        auth_module.validate_security_configuration()
++    monkeypatch.setattr(settings, "IAP_ROLE_MAP", ROLE_MAP_JSON)
++    auth_module.validate_security_configuration()  # a complete configuration starts
++
++
++def test_production_with_the_default_secret_is_refused_for_iap(monkeypatch):
++    monkeypatch.setattr(settings, "AUTH_PROVIDER", "iap")
++    monkeypatch.setattr(settings, "IAP_AUDIENCE", AUDIENCE)
++    monkeypatch.setattr(settings, "IAP_ROLE_MAP", ROLE_MAP_JSON)
++    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
++    monkeypatch.setattr(settings, "SECRET_KEY", auth_module.DEFAULT_SECRET_KEY)
++    with pytest.raises(RuntimeError, match="SECRET_KEY"):
++        auth_module.validate_security_configuration()
++
++
++def test_a_broken_iap_configuration_authenticates_nobody(anon_client: TestClient, monkeypatch):
++    monkeypatch.setattr(settings, "AUTH_PROVIDER", "iap")
++    monkeypatch.setattr(settings, "IAP_AUDIENCE", "")
++    monkeypatch.setattr(settings, "IAP_ROLE_MAP", "")
++    assert auth_module.get_auth_provider().name == "none"
++    assert anon_client.get("/api/v1/auth/me").status_code == 401
++
++
++# ---------------------------------------------------------------------------------------------------------
++# Production hardening: single-origin frontend, docs off, security headers (run in a fresh interpreter,
++# because the application reads these settings when it is imported)
++# ---------------------------------------------------------------------------------------------------------
++
++_HARDENING_SCRIPT = r"""
++import json, os, sys, pathlib, tempfile
++dist = pathlib.Path(tempfile.mkdtemp())
++(dist / "index.html").write_text("<html>APP</html>")
++(dist / "assets").mkdir()
++(dist / "assets" / "app.js").write_text("console.log('x')")
++secret = pathlib.Path(tempfile.mkdtemp()) / "secret.txt"
++secret.write_text("TOP SECRET")
++os.environ.update(
++    ENVIRONMENT="production", AUTH_PROVIDER="none", SECRET_KEY="x" * 40,
++    DATABASE_URL="postgresql+psycopg://qa:qa@127.0.0.1:1/qa", FRONTEND_DIST_DIR=str(dist),
++)
++sys.path.insert(0, os.environ["BACKEND_DIR"])
++from fastapi.testclient import TestClient
++from app.main import app
++out = {}
++with TestClient(app) as c:
++    r = c.get("/");                         out["root"] = (r.status_code, r.text)
++    r = c.get("/assets/app.js");            out["asset"] = (r.status_code, r.text)
++    r = c.get("/items/some/route");         out["spa_route"] = (r.status_code, r.text)
++    r = c.get("/api/v1/does-not-exist");    out["api_404"] = (r.status_code, "APP" in r.text)
++    r = c.get("/%2e%2e/" + secret.parent.name + "/secret.txt"); out["traversal"] = (r.status_code, "TOP SECRET" in r.text)
++    r = c.get("/docs");                     out["docs"] = ("swagger" in r.text.lower(), "APP" in r.text)
++    r = c.get("/api/v1/openapi.json");      out["openapi"] = r.status_code
++    r = c.get("/api/v1/health");            out["headers"] = {k: v for k, v in r.headers.items() if k in ("x-content-type-options", "x-frame-options", "referrer-policy", "cache-control", "strict-transport-security")}
++print("RESULT=" + json.dumps(out))
++"""
++
++
++def test_production_hardening_in_a_fresh_interpreter():
++    import os
++
++    env = dict(os.environ, BACKEND_DIR=str(BACKEND_DIR), PYTHONDONTWRITEBYTECODE="1")
++    done = subprocess.run([sys.executable, "-c", _HARDENING_SCRIPT], env=env, capture_output=True, text=True, timeout=120)
++    marker = [line for line in done.stdout.splitlines() if line.startswith("RESULT=")]
++    assert marker, done.stdout[-600:] + done.stderr[-600:]
++    out = json.loads(marker[0][len("RESULT="):])
++    assert out["root"] == [200, "<html>APP</html>"]
++    assert out["asset"] == [200, "console.log('x')"]
++    assert out["spa_route"] == [200, "<html>APP</html>"]
++    assert out["api_404"] == [404, False]          # an unknown API path is a real 404, never the app shell
++    assert out["traversal"][1] is False             # files outside the frontend folder are never served
++    assert out["docs"] == [False, True]             # /docs is the app shell, not the interactive API documentation
++    assert out["openapi"] == 404
++    headers = out["headers"]
++    assert headers["x-content-type-options"] == "nosniff"
++    assert headers["x-frame-options"] == "DENY"
++    assert headers["cache-control"] == "no-store"
++    assert "max-age" in headers["strict-transport-security"]

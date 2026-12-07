@@ -452,6 +452,6 @@ def test_grn_gst_rate_separation_and_non_blending(client: TestClient, db_session
 
 
 @pytest.fixture(autouse=True)
-def _authenticate_as_admin(client: TestClient, admin_headers: dict):
-    """Workflow tests exercise domain rules as Admin; RBAC itself is covered by test_security_routes.py."""
-    client.headers.update(admin_headers)
+def _authenticate_as_stores(client: TestClient, stores_headers: dict):
+    """Workflow tests exercise domain rules as Stores; RBAC itself is covered by test_security_routes.py."""
+    client.headers.update(stores_headers)

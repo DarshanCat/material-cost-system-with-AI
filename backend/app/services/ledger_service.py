@@ -164,6 +164,16 @@ def post_grn_to_ledger(
         else MovementType.INTERNAL_INWARD.value
     )
 
+    # Pre-validate UOM compatibility for all lines before posting to ledger (AH-14)
+    for idx, line in enumerate(grn.lines, start=1):
+        item = db.get(MaterialItem, line.material_item_id)
+        if not item or line.uom_id != item.base_uom_id:
+            base_id = item.base_uom_id if item else "UNKNOWN"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Cannot post GRN to ledger: Line {idx} UOM ID {line.uom_id} does not match item base UOM ID {base_id}.",
+            )
+
     for line in grn.lines:
         def _create_grn_entry(entry_num: str, _line=line) -> StockLedgerEntry:
             entry = StockLedgerEntry(

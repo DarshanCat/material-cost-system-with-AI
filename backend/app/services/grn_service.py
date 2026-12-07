@@ -78,6 +78,15 @@ def create_grn(
                 detail=f"Line {idx}: UOM with ID {line.uom_id} does not exist.",
             )
 
+        # UOM Compatibility (AH-14): Every line must match item base UOM
+        if line.uom_id != item.base_uom_id:
+            base_uom = db.get(UOM, item.base_uom_id)
+            base_code = base_uom.code if base_uom else f"ID {item.base_uom_id}"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Line {idx}: UOM '{uom.code}' does not match item base UOM '{base_code}'. Inward receipt must use the item's base UOM.",
+            )
+
         # Quantity precision & suspect heuristics
         qty_result = validate_and_flag_quantity(line.quantity, uom, item.category, item.name)
         if not qty_result.is_valid:
@@ -175,6 +184,24 @@ def submit_grn(db: Session, grn_id: int, actor_id: str, comments: Optional[str] 
             detail="Cannot submit GRN without line items.",
         )
 
+    # Verify UOM compatibility for all lines (AH-14 defense-in-depth)
+    for idx, line in enumerate(grn.lines, start=1):
+        item = db.get(MaterialItem, line.material_item_id)
+        if not item:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Line {idx}: Material Item with ID {line.material_item_id} does not exist.",
+            )
+        if line.uom_id != item.base_uom_id:
+            uom = db.get(UOM, line.uom_id)
+            uom_code = uom.code if uom else f"ID {line.uom_id}"
+            base_uom = db.get(UOM, item.base_uom_id)
+            base_code = base_uom.code if base_uom else f"ID {item.base_uom_id}"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"GRN approval failed: Line {idx} UOM '{uom_code}' does not match item base UOM '{base_code}'. Mixed UOM posting is prohibited.",
+            )
+
     prev_status = grn.status
     grn.status = GRNStatus.SUBMITTED.value
     audit = GRNAuditLog(
@@ -206,6 +233,24 @@ def _approve_grn(db: Session, grn_id: int, actor_id: str, comments: Optional[str
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot approve GRN in status '{grn.status}'. Must be SUBMITTED first.",
         )
+
+    # Verify UOM compatibility for all lines (AH-14 defense-in-depth)
+    for idx, line in enumerate(grn.lines, start=1):
+        item = db.get(MaterialItem, line.material_item_id)
+        if not item:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Line {idx}: Material Item with ID {line.material_item_id} does not exist.",
+            )
+        if line.uom_id != item.base_uom_id:
+            uom = db.get(UOM, line.uom_id)
+            uom_code = uom.code if uom else f"ID {line.uom_id}"
+            base_uom = db.get(UOM, item.base_uom_id)
+            base_code = base_uom.code if base_uom else f"ID {item.base_uom_id}"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"GRN approval failed: Line {idx} UOM '{uom_code}' does not match item base UOM '{base_code}'. Mixed UOM posting is prohibited.",
+            )
 
     prev_status = grn.status
     grn.status = GRNStatus.APPROVED.value

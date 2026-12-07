@@ -177,7 +177,24 @@ ROLE_PERMISSIONS: dict[UserRole, Set[Permission]] = {
         Permission.ALIAS_APPROVE,
         Permission.ALIAS_DEACTIVATE,
     },
-    UserRole.ADMIN: set(Permission),  # All permissions
+    UserRole.ADMIN: {
+        # Administrative & Audit Inspection (AH-13)
+        Permission.USER_MANAGE,
+        Permission.AUDIT_READ,
+        Permission.OPENING_BALANCE_POST,
+        # Read-only inspection
+        Permission.ITEM_READ,
+        Permission.ITEM_REQUEST_READ,
+        Permission.VENDOR_READ,
+        Permission.RECEIPT_READ,
+        Permission.ISSUE_READ,
+        Permission.WASTE_READ,
+        Permission.LEDGER_READ,
+        Permission.HEAT_LOG_READ,
+        Permission.COSTING_READ,
+        Permission.DEPARTMENT_READ,
+        Permission.UOM_READ,
+    },
 }
 
 

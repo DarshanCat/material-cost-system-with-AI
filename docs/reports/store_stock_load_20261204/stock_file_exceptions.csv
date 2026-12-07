@@ -1,0 +1,30 @@
+﻿Item code,Description,Department,UOM,Quantity in file,Problem
+GEN-SF-005,Safety Goggles,General/Stores,Nos,13,code appears more than once in the stock file
+GEN-SF-006,Hand Gloves PU Coated,General/Stores,Nos,180,code appears more than once in the stock file
+GEN-SF-007,Leather Hand Gloves Left Hand,General/Stores,Nos,50,code appears more than once in the stock file
+GEN-SF-008,Leg Guard,General/Stores,Nos,100,code appears more than once in the stock file
+FDY-CN-025,Buffing Wheel 20 Grit,Foundry,Nos,,quantity blank
+FDY-CN-033,OMP Marker Camlin,Foundry,Nos,,quantity blank
+MNT-BN-134,M10 Plain Washer Golden Colour,Foundry,Nos,,quantity blank; item not in live MMS (held back earlier: department not official)
+GEN-SF-005,Safety Goggles,General/Stores,Nos,13,code appears more than once in the stock file
+GEN-SF-006,Hand Gloves PU Coated,General/Stores,Nos,180,code appears more than once in the stock file
+GEN-SF-007,Leather Hand Gloves Left Hand,General/Stores,Nos,50,code appears more than once in the stock file
+GEN-SF-008,Leg Guard,General/Stores,Nos,100,code appears more than once in the stock file
+DEB-CN-008 (new),Active Spray 1104 CS,Debburing,Nos,0,item not in live MMS
+F3D-CN-001,Apron,F3 Deburing,Nos,0,item not in live MMS (held back earlier: department not official)
+F3H-SP-004,TIMER BELT,F3 HMC,Nos,0,item not in live MMS (held back earlier: department not official)
+F2-SP-001,Bed Rack,F2,Nos,14,item not in live MMS (held back earlier: department not official)
+QLY-QC-001,Lavigated Alumina,Quality,Nos,,quantity blank
+QLY-QC-002,Silica Gel,Quality,Nos,,quantity blank
+QLY-QC-005,Orion Panatrate 115P,Quality,Nos,,quantity blank
+UTL-FU-001,Diesel,Utilities,Ltr,,quantity blank
+QLY-QC-006,Extra Long Special Plug Gauge,Quality,Nos,,quantity blank
+UTL-FU-006,Oxygen Cylinder Regulator,Utilities,Kg,,quantity blank
+MNT-OL-005,Thinner,Maintenance,Ltr,2026-02-01 00:00:00,quantity is a date/text: 2026-02-01 00:00:00
+MNT-BL-005,Belt B -50,Maintenance,Nos,,quantity blank
+MCS-IT-042,Boring Tool,Machine Shop,Nos,,code appears more than once in the stock file; quantity blank
+MCS-IT-043,Turning Tool,Machine Shop,Nos,,code appears more than once in the stock file; quantity blank
+MNT-BR-063,Brearing 30305C,Maintenance,Nos,,quantity blank
+MCS-IT-042,Boring Tool,Machine Shop,Nos,0,code appears more than once in the stock file
+MCS-IT-043,Turning Tool,Machine Shop,Nos,60,code appears more than once in the stock file
+GEN-GC-041,Head Torch,Maintenance,Nos,0,item not in live MMS (held back earlier: department not official)

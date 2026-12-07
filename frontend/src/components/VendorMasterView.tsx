@@ -143,7 +143,7 @@ export const VendorMasterView: React.FC<VendorMasterViewProps> = ({ currentRole 
   };
 
   const totalPages = Math.ceil(total / pageSize) || 1;
-  const canManageVendors = currentRole === 'Purchase' || currentRole === 'Admin';
+  const canManageVendors = currentRole === 'Purchase';
 
   return (
     <div className="module-container">

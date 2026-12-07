@@ -214,6 +214,7 @@ def parse_and_validate_excel(
     # 2. Pre-fetch master data caches for speed
     items_by_code = {item.item_code.upper(): item for item in db.execute(select(MaterialItem)).scalars().all()}
     uoms_by_code = {u.code.upper(): u for u in db.execute(select(UOM)).scalars().all()}
+    uoms_by_id = {u.id: u for u in uoms_by_code.values()}
     from app.services.validators import normalize_vendor_name
     vendors_by_norm = {v.normalized_name: v for v in db.execute(select(Vendor)).scalars().all()}
     departments_by_code = {d.code.upper(): d for d in db.execute(select(Department)).scalars().all()}
@@ -291,6 +292,19 @@ def parse_and_validate_excel(
         doc_group_key: Any = None
 
         if import_type == "GRN":
+            # UOM Compatibility (AH-14 Alignment): GRN line must match item base UOM
+            if matched_item and matched_uom and matched_uom.id != matched_item.base_uom_id:
+                base_uom_obj = uoms_by_id.get(matched_item.base_uom_id) or db.get(UOM, matched_item.base_uom_id)
+                base_code = (
+                    base_uom_obj.code
+                    if base_uom_obj
+                    else f"ID {matched_item.base_uom_id}"
+                )
+                row_errors.append(
+                    f"UOM '{matched_uom.code}' does not match item base UOM "
+                    f"'{base_code}'. All transactions for "
+                    f"'{matched_item.item_code}' must use '{base_code}'."
+                )
             source_type_raw = get_val("Source Type") or "EXTERNAL_VENDOR"
             source_type_val = str(source_type_raw).strip().upper()
             receipt_date_raw = get_val("Receipt Date")

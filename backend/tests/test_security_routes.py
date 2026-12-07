@@ -299,8 +299,27 @@ def test_every_permission_in_matrix_is_enforced_by_some_route():
     assert unused <= known_unrouted, f"Permissions defined but enforced nowhere: {sorted(p.value for p in unused - known_unrouted)}"
 
 
-def test_admin_holds_every_permission_and_no_role_defaults():
-    assert ROLE_PERMISSIONS[UserRole.ADMIN] == set(Permission)
+def test_admin_holds_least_privilege_and_no_role_defaults():
+    # AH-13: Verify UserRole.ADMIN holds administrative & read-only inspection only,
+    # strictly prohibiting operational transaction creation, approval, and reversal.
+    operational_permissions = {
+        Permission.RECEIPT_CREATE, Permission.RECEIPT_APPROVE,
+        Permission.ISSUE_CREATE, Permission.ISSUE_APPROVE,
+        Permission.WASTE_LOG, Permission.WASTE_APPROVE,
+        Permission.ITEM_CREATE, Permission.ITEM_UPDATE,
+        Permission.ITEM_REQUEST_CREATE, Permission.ITEM_REQUEST_SUBMIT, Permission.ITEM_REQUEST_CANCEL,
+        Permission.ITEM_APPROVE, Permission.ITEM_REJECT,
+        Permission.VENDOR_MANAGE,
+        Permission.ALIAS_CREATE, Permission.ALIAS_APPROVE, Permission.ALIAS_DEACTIVATE,
+        Permission.STOCK_ADJUST, Permission.STOCK_AUDIT_APPROVE,
+        Permission.LEDGER_REVERSE,
+        Permission.HEAT_LOG_CREATE, Permission.HEAT_RECONCILE, Permission.HEAT_EXCEPTION_RESOLVE,
+        Permission.COSTING_CALCULATE,
+        Permission.EXCEL_IMPORT,
+    }
+    assert ROLE_PERMISSIONS[UserRole.ADMIN].isdisjoint(operational_permissions)
+    assert Permission.USER_MANAGE in ROLE_PERMISSIONS[UserRole.ADMIN]
+    assert Permission.AUDIT_READ in ROLE_PERMISSIONS[UserRole.ADMIN]
     assert set(ROLE_PERMISSIONS) == set(UserRole)
 
 

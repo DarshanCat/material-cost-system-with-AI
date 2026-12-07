@@ -325,6 +325,233 @@ def test_excel_import_empty_batch_commit_rejected(client: TestClient):
 
 
 @pytest.fixture(autouse=True)
-def _authenticate_as_admin(client: TestClient, admin_headers: dict):
+def _authenticate_as_stores(client: TestClient, stores_headers: dict):
     """Workflow tests exercise domain rules as Admin; RBAC itself is covered by test_security_routes.py."""
-    client.headers.update(admin_headers)
+    client.headers.update(stores_headers)
+
+
+# ==============================================================================
+# Phase 2B-2S: Excel GRN Preview UOM Validation Remediation Tests
+# ==============================================================================
+
+def test_excel_grn_preview_rejects_mismatched_uom(client: TestClient, db_session: Session):
+    """Test 1: Preview rejects row when Excel row UOM differs from item base UOM (e.g. NOS for KG)."""
+    dept = db_session.query(Department).filter_by(code="FDY").first()
+    uom_kg = db_session.query(UOM).filter_by(code="KG").first()
+    uom_nos = db_session.query(UOM).filter_by(code="NOS").first()
+
+    vendor = Vendor(name="Tata Metaliks Ltd", normalized_name=normalize_vendor_name("Tata Metaliks Ltd"))
+    item = MaterialItem(
+        item_code="FDY-RM-TATA-PIG",
+        name="Tata Pig Iron Grade A",
+        department_id=dept.id,
+        category="RAW_MATERIALS",
+        base_uom_id=uom_kg.id,
+    )
+    db_session.add_all([vendor, item])
+    db_session.commit()
+
+    headers = [
+        "Receipt Date", "Source Type", "Vendor Name", "Invoice No", "Invoice Date",
+        "Item Code", "UOM", "Quantity", "Rate Ex GST", "GST %",
+    ]
+    rows = [
+        [
+            str(date.today()),
+            "EXTERNAL_VENDOR",
+            "Tata Metaliks Ltd",
+            "INV-TATA-01",
+            str(date.today()),
+            "FDY-RM-TATA-PIG",
+            "NOS",  # Mismatched! Base is KG
+            10.0,
+            5000.0,
+            18.0,
+        ]
+    ]
+    excel_bytes = _create_test_excel(headers, rows)
+    files = {"file": ("mismatched_uom.xlsx", excel_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    resp = client.post("/api/v1/excel-import/validate", data={"import_type": "GRN"}, files=files)
+    assert resp.status_code == 200
+    summary = resp.json()
+    assert summary["can_commit"] is False
+    assert summary["total_rows"] == 1
+    assert summary["valid_rows_count"] == 0
+    assert summary["error_rows_count"] == 1
+
+    finding = summary["findings"][0]
+    assert finding["status"] == "ERROR"
+    assert any("NOS" in err and "KG" in err and "does not match item base UOM" in err for err in finding["errors"])
+
+
+def test_excel_grn_preview_accepts_matching_base_uom(client: TestClient, db_session: Session):
+    """Test 2: Preview accepts row when Excel row UOM exactly matches item base UOM (KG)."""
+    dept = db_session.query(Department).filter_by(code="FDY").first()
+    uom_kg = db_session.query(UOM).filter_by(code="KG").first()
+
+    vendor = Vendor(name="Jindal Steel & Power", normalized_name=normalize_vendor_name("Jindal Steel & Power"))
+    item = MaterialItem(
+        item_code="FDY-RM-JINDAL-FE",
+        name="Jindal Ferro Silicon",
+        department_id=dept.id,
+        category="RAW_MATERIALS",
+        base_uom_id=uom_kg.id,
+    )
+    db_session.add_all([vendor, item])
+    db_session.commit()
+
+    headers = [
+        "Receipt Date", "Source Type", "Vendor Name", "Invoice No", "Invoice Date",
+        "Item Code", "UOM", "Quantity", "Rate Ex GST", "GST %",
+    ]
+    rows = [
+        [
+            str(date.today()),
+            "EXTERNAL_VENDOR",
+            "Jindal Steel & Power",
+            "INV-JINDAL-01",
+            str(date.today()),
+            "FDY-RM-JINDAL-FE",
+            "KG",  # Matching!
+            500.0,
+            120.0,
+            18.0,
+        ]
+    ]
+    excel_bytes = _create_test_excel(headers, rows)
+    files = {"file": ("matching_uom.xlsx", excel_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    resp = client.post("/api/v1/excel-import/validate", data={"import_type": "GRN"}, files=files)
+    assert resp.status_code == 200
+    summary = resp.json()
+    assert summary["can_commit"] is True
+    assert summary["total_rows"] == 1
+    assert summary["valid_rows_count"] == 1
+    assert summary["error_rows_count"] == 0
+    assert summary["findings"][0]["status"] == "VALID"
+
+
+def test_excel_grn_preview_mixed_matching_and_mismatched_rows(client: TestClient, db_session: Session):
+    """Test 3: Preview with mixed rows reflects exactly 1 valid, 1 invalid, and can_commit=False."""
+    dept = db_session.query(Department).filter_by(code="FDY").first()
+    uom_kg = db_session.query(UOM).filter_by(code="KG").first()
+    uom_nos = db_session.query(UOM).filter_by(code="NOS").first()
+
+    vendor = Vendor(name="Kirloskar Ferrous", normalized_name=normalize_vendor_name("Kirloskar Ferrous"))
+    item_pig = MaterialItem(
+        item_code="FDY-RM-KIRL-PIG",
+        name="Kirloskar Pig Iron",
+        department_id=dept.id,
+        category="RAW_MATERIALS",
+        base_uom_id=uom_kg.id,
+    )
+    db_session.add_all([vendor, item_pig])
+    db_session.commit()
+
+    headers = [
+        "Receipt Date", "Source Type", "Vendor Name", "Invoice No", "Invoice Date",
+        "Item Code", "UOM", "Quantity", "Rate Ex GST", "GST %",
+    ]
+    rows = [
+        # Row 2: Valid matching UOM
+        [
+            str(date.today()),
+            "EXTERNAL_VENDOR",
+            "Kirloskar Ferrous",
+            "INV-KIRL-01",
+            str(date.today()),
+            "FDY-RM-KIRL-PIG",
+            "KG",
+            1200.0,
+            44.0,
+            18.0,
+        ],
+        # Row 3: Invalid mismatched UOM (separate invoice to isolate UOM error without duplicate line warning)
+        [
+            str(date.today()),
+            "EXTERNAL_VENDOR",
+            "Kirloskar Ferrous",
+            "INV-KIRL-02",
+            str(date.today()),
+            "FDY-RM-KIRL-PIG",
+            "NOS",  # Mismatched!
+            50.0,
+            44.0,
+            18.0,
+        ],
+    ]
+    excel_bytes = _create_test_excel(headers, rows)
+    files = {"file": ("mixed_rows.xlsx", excel_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    resp = client.post("/api/v1/excel-import/validate", data={"import_type": "GRN"}, files=files)
+    assert resp.status_code == 200
+    summary = resp.json()
+    assert summary["total_rows"] == 2
+    assert summary["valid_rows_count"] == 1
+    assert summary["error_rows_count"] == 1
+    assert summary["can_commit"] is False
+
+    findings = summary["findings"]
+    assert findings[0]["status"] == "VALID"
+    assert findings[1]["status"] == "ERROR"
+    assert any("NOS" in err and "KG" in err for err in findings[1]["errors"])
+
+    # Attempting commit with the invalid row included must fail
+    commit_payload = {
+        "import_type": "GRN",
+        "rows": [f["raw_data"] for f in findings],
+        "created_by": "TestOperator",
+    }
+    commit_resp = client.post("/api/v1/excel-import/commit", json=commit_payload)
+    assert commit_resp.status_code in (400, 422)
+    assert "UOM 'NOS' does not match item base UOM 'KG'" in commit_resp.json()["detail"]
+
+
+def test_excel_grn_preview_unknown_item_or_unresolved_uom(client: TestClient, db_session: Session):
+    """Test 4: Missing master data (item or UOM) produces master lookup errors without crash or false UOM comparison."""
+    headers = [
+        "Receipt Date", "Source Type", "Vendor Name", "Invoice No", "Invoice Date",
+        "Item Code", "UOM", "Quantity", "Rate Ex GST", "GST %",
+    ]
+    rows = [
+        # Row 2: Unknown item code with valid UOM
+        [
+            str(date.today()),
+            "EXTERNAL_VENDOR",
+            "Some Vendor",
+            "INV-UNK-01",
+            str(date.today()),
+            "NONEXISTENT-ITEM-XYZ",
+            "KG",
+            100.0,
+            50.0,
+            18.0,
+        ],
+        # Row 3: Known item code with unknown UOM code
+        [
+            str(date.today()),
+            "EXTERNAL_VENDOR",
+            "Some Vendor",
+            "INV-UNK-02",
+            str(date.today()),
+            "FDY-RM-099",
+            "INVALID_UOM_CODE",
+            100.0,
+            50.0,
+            18.0,
+        ],
+    ]
+    excel_bytes = _create_test_excel(headers, rows)
+    files = {"file": ("unknown_master.xlsx", excel_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    resp = client.post("/api/v1/excel-import/validate", data={"import_type": "GRN"}, files=files)
+    assert resp.status_code == 200
+    summary = resp.json()
+    assert summary["can_commit"] is False
+    assert summary["error_rows_count"] == 2
+
+    findings = summary["findings"]
+    # Row 2 errors: item not found (must not have base UOM comparison error)
+    assert any("does not exist in Item Master" in err for err in findings[0]["errors"])
+    assert not any("does not match item base UOM" in err for err in findings[0]["errors"])
+
+    # Row 3 errors: UOM not found (must not have base UOM comparison error)
+    assert any("does not exist in UOM Master" in err for err in findings[1]["errors"])
+    assert not any("does not match item base UOM" in err for err in findings[1]["errors"])

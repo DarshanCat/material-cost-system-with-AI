@@ -14,6 +14,13 @@ from fastapi.testclient import TestClient
 os.environ["ENVIRONMENT"] = "test"
 os.environ["AUTH_PROVIDER"] = "dev"
 os.environ["SECRET_KEY"] = "test-only-secret-key-not-for-any-real-environment"
+# Fail-closed database isolation: the application engine (app.db.session) is built at import time from
+# settings, which would otherwise read backend/.env or fall back to localhost:5432. Force an in-memory
+# database (assigned, never setdefault, so a value already in the shell cannot win) and drop libpq-style
+# variables. See tests/isolation_guard.py.
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+for _var in ("POSTGRES_SERVER", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"):
+    os.environ.pop(_var, None)
 
 # Ensure backend root is on sys.path
 backend_path = Path(__file__).resolve().parents[1]
@@ -27,6 +34,11 @@ from app.db.session import get_db
 from app.db.seed import seed_reference_data
 from app.core.auth import DEV_USERS, issue_dev_token
 from app.core.security import UserRole
+from app.db.session import engine as _APP_ENGINE
+from isolation_guard import assert_safe_test_target
+
+# Abort the whole run (collection stops) if the application engine points anywhere but a permitted test target.
+assert_safe_test_target(_APP_ENGINE.url)
 
 
 # Isolated in-memory engine explicitly for unit tests
@@ -156,3 +168,4 @@ def pg_session_factory():
         yield PgSessionLocal
     finally:
         pg_engine.dispose()
+

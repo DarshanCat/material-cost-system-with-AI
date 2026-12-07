@@ -777,6 +777,6 @@ def test_physical_audit_duplicate_approval_rejected(client: TestClient, db_sessi
 
 
 @pytest.fixture(autouse=True)
-def _authenticate_as_admin(client: TestClient, admin_headers: dict):
+def _authenticate_as_stores(client: TestClient, stores_headers: dict):
     """Workflow tests exercise domain rules as Admin; RBAC itself is covered by test_security_routes.py."""
-    client.headers.update(admin_headers)
+    client.headers.update(stores_headers)

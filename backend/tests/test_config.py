@@ -6,10 +6,14 @@ def test_configuration_defaults():
     """Verify system defaults adhere to project specifications."""
     assert settings.PROJECT_NAME == "VSPL Material Management & Costing System"
     assert settings.COSTING_START_DATE == "2026-10-12"
-    assert settings.sync_database_url.startswith("postgresql+psycopg://")
-    assert any(host in settings.sync_database_url for host in ("localhost", "127.0.0.1", settings.POSTGRES_SERVER))
-    assert str(settings.POSTGRES_PORT) in settings.sync_database_url
-    assert settings.POSTGRES_DB in settings.sync_database_url
+    # conftest.py forces DATABASE_URL to in-memory SQLite for the whole run, so the PostgreSQL default is
+    # checked on a fresh Settings that ignores both the environment override and any .env file.
+    default_settings = type(settings)(_env_file=None, DATABASE_URL=None)
+    url = default_settings.sync_database_url
+    assert url.startswith("postgresql+psycopg://")
+    assert any(host in url for host in ("localhost", "127.0.0.1", default_settings.POSTGRES_SERVER))
+    assert str(default_settings.POSTGRES_PORT) in url
+    assert default_settings.POSTGRES_DB in url
 
 
 def test_cors_origins_validation():

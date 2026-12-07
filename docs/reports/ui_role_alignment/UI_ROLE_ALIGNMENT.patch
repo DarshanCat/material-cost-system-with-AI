@@ -1,0 +1,299 @@
+diff --git a/frontend/src/auth/actionGating.test.ts b/frontend/src/auth/actionGating.test.ts
+new file mode 100644
+index 0000000..58b8d8e
+--- /dev/null
++++ b/frontend/src/auth/actionGating.test.ts
+@@ -0,0 +1,59 @@
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import { readdirSync, readFileSync } from 'node:fs';
++import type { UserRole } from '../types.ts';
++import { ROLE_PERMISSIONS, hasPermission, type PermissionName } from './permissions.ts';
++
++const ALL_ROLES: readonly UserRole[] = ['Stores', 'Foundry', 'Purchase', 'Management', 'Admin'];
++
++/**
++ * Who holds each action permission, mirrored from backend `ROLE_PERMISSIONS` (security.py).
++ * A button is shown only to these roles, so every role's screen shows exactly what it can do.
++ */
++const ACTION_HOLDERS: Record<string, readonly UserRole[]> = {
++  'receipt:create': ['Stores'],
++  'receipt:approve': ['Management'],
++  'issue:create': ['Stores'],
++  'issue:approve': ['Management'],
++  'waste:log': ['Stores'],
++  'waste:approve': ['Management'],
++  'stock:adjust': ['Stores'],
++  'stock_audit:approve': ['Management'],
++  'opening_balance:post': ['Management'],
++  'heat_log:create': ['Foundry', 'Management'],
++  'heat:reconcile': ['Foundry', 'Management'],
++  'costing:calculate': ['Management'],
++  'vendor:manage': ['Purchase', 'Admin'],
++  'department:manage': ['Management', 'Admin'],
++  'uom:manage': ['Management', 'Admin'],
++};
++
++describe('Action-level gating follows the backend permission model', () => {
++  for (const [permission, holders] of Object.entries(ACTION_HOLDERS)) {
++    it(`${permission} is held only by ${holders.join(', ')}`, () => {
++      const actual = ALL_ROLES.filter((role) => hasPermission(role, permission as PermissionName));
++      assert.deepEqual([...actual].sort(), [...holders].sort());
++    });
++  }
++
++  it('Admin holds none of the operational create, approve or posting permissions', () => {
++    const operational = [
++      'receipt:create', 'receipt:approve', 'issue:create', 'issue:approve', 'waste:log', 'waste:approve',
++      'stock:adjust', 'stock_audit:approve', 'opening_balance:post', 'heat_log:create', 'heat:reconcile',
++      'costing:calculate', 'ledger:reverse',
++    ] as PermissionName[];
++    for (const permission of operational) {
++      assert.equal(ROLE_PERMISSIONS.Admin.has(permission), false, `Admin must not hold ${permission}`);
++    }
++  });
++
++  it('no view lets the Admin role bypass a permission check by name', () => {
++    const dir = new URL('../components/', import.meta.url);
++    const offenders: string[] = [];
++    for (const file of readdirSync(dir).filter((name) => name.endsWith('.tsx'))) {
++      const source = readFileSync(new URL(file, dir), 'utf8');
++      if (/hasPermission\([^)]*\)\s*\|\|\s*currentRole\s*===/.test(source)) offenders.push(file);
++    }
++    assert.deepEqual(offenders, [], `permission checks must not be overridden by role name: ${offenders.join(', ')}`);
++  });
++});
+diff --git a/frontend/src/auth/permissions.ts b/frontend/src/auth/permissions.ts
+index 05c5220..641241f 100644
+--- a/frontend/src/auth/permissions.ts
++++ b/frontend/src/auth/permissions.ts
+@@ -163,7 +163,6 @@ export const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<PermissionName>> = {
+     'waste:read',
+     'heat_log:read',
+     'costing:read',
+-    'stock_audit:approve',
+   ]),
+ };
+ 
+diff --git a/frontend/src/components/GRNManagementView.tsx b/frontend/src/components/GRNManagementView.tsx
+index 611ac96..e22a987 100644
+--- a/frontend/src/components/GRNManagementView.tsx
++++ b/frontend/src/components/GRNManagementView.tsx
+@@ -24,8 +24,8 @@ interface GRNManagementViewProps {
+ }
+ 
+ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRole }) => {
+-  const canCreateGRN = hasPermission(currentRole, 'receipt:create') || currentRole === 'Admin';
+-  const canApproveGRN = hasPermission(currentRole, 'receipt:approve') || currentRole === 'Admin';
++  const canCreateGRN = hasPermission(currentRole, 'receipt:create');
++  const canApproveGRN = hasPermission(currentRole, 'receipt:approve');
+   const [actionError, setActionError] = useState<string | null>(null);
+   const [grns, setGrns] = useState<GRN[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+diff --git a/frontend/src/components/HeatLogManagementView.tsx b/frontend/src/components/HeatLogManagementView.tsx
+index 941fe52..a600ef3 100644
+--- a/frontend/src/components/HeatLogManagementView.tsx
++++ b/frontend/src/components/HeatLogManagementView.tsx
+@@ -31,7 +31,7 @@ interface HeatLogManagementViewProps {
+ }
+ 
+ export const HeatLogManagementView: React.FC<HeatLogManagementViewProps> = ({ currentRole, currentUserId }) => {
+-  const canCreateHeat = hasPermission(currentRole, 'heat_log:create') || currentRole === 'Admin';
++  const canCreateHeat = hasPermission(currentRole, 'heat_log:create');
+   const [heats, setHeats] = useState<HeatHeader[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+   const [searchTerm, setSearchTerm] = useState<string>('');
+diff --git a/frontend/src/components/HeatMasterView.tsx b/frontend/src/components/HeatMasterView.tsx
+index 4d8ff4b..7f2d307 100644
+--- a/frontend/src/components/HeatMasterView.tsx
++++ b/frontend/src/components/HeatMasterView.tsx
+@@ -38,7 +38,7 @@ interface HeatConsumptionItem {
+ }
+ 
+ export const HeatMasterView: React.FC<HeatMasterViewProps> = ({ currentRole, onNavigate }) => {
+-  const canManageHeat = hasPermission(currentRole, 'heat_log:create') || currentRole === 'Admin' || currentRole === 'Foundry' || currentRole === 'Management';
++  const canManageHeat = hasPermission(currentRole, 'heat_log:create');
+ 
+   const [heats, setHeats] = useState<HeatHeader[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+diff --git a/frontend/src/components/ItemRequestsView.tsx b/frontend/src/components/ItemRequestsView.tsx
+index cc33859..53285fe 100644
+--- a/frontend/src/components/ItemRequestsView.tsx
++++ b/frontend/src/components/ItemRequestsView.tsx
+@@ -476,10 +476,10 @@ export const ItemRequestsView: React.FC<ItemRequestsViewProps> = ({
+     }
+   };
+ 
+-  const canApprove = hasPermission(currentRole, 'item:approve') || currentRole === 'Admin';
+-  const canCreate = hasPermission(currentRole, 'item_request:create') || currentRole === 'Admin';
+-  const canSubmit = hasPermission(currentRole, 'item_request:submit') || currentRole === 'Admin';
+-  const canCancel = hasPermission(currentRole, 'item_request:cancel') || currentRole === 'Admin';
++  const canApprove = hasPermission(currentRole, 'item:approve');
++  const canCreate = hasPermission(currentRole, 'item_request:create');
++  const canSubmit = hasPermission(currentRole, 'item_request:submit');
++  const canCancel = hasPermission(currentRole, 'item_request:cancel');
+   const approvalBlocked = decisionAction === 'approve' && decisionPreview !== null && !canSubmitPreview(decisionPreview);
+ 
+   const getStatusBadge = (status: string) => {
+diff --git a/frontend/src/components/MaterialAliasView.tsx b/frontend/src/components/MaterialAliasView.tsx
+index 7876881..5c12dbe 100644
+--- a/frontend/src/components/MaterialAliasView.tsx
++++ b/frontend/src/components/MaterialAliasView.tsx
+@@ -21,9 +21,9 @@ interface MaterialAliasViewProps {
+ }
+ 
+ export const MaterialAliasView: React.FC<MaterialAliasViewProps> = ({ currentRole }) => {
+-  const canCreateAlias = hasPermission(currentRole, 'alias:create') || currentRole === 'Admin';
+-  const canApproveAlias = hasPermission(currentRole, 'alias:approve') || currentRole === 'Admin';
+-  const canDeactivateAlias = hasPermission(currentRole, 'alias:deactivate') || currentRole === 'Admin';
++  const canCreateAlias = hasPermission(currentRole, 'alias:create');
++  const canApproveAlias = hasPermission(currentRole, 'alias:approve');
++  const canDeactivateAlias = hasPermission(currentRole, 'alias:deactivate');
+   const [aliases, setAliases] = useState<MaterialAlias[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+   const [searchTerm, setSearchTerm] = useState<string>('');
+diff --git a/frontend/src/components/MaterialIssueView.tsx b/frontend/src/components/MaterialIssueView.tsx
+index a5f6c0e..9d4b97f 100644
+--- a/frontend/src/components/MaterialIssueView.tsx
++++ b/frontend/src/components/MaterialIssueView.tsx
+@@ -22,8 +22,7 @@ interface MaterialIssueViewProps {
+ }
+ 
+ export const MaterialIssueView: React.FC<MaterialIssueViewProps> = ({ currentRole, onNavigate }) => {
+-  const isStoresOrAdmin = currentRole === 'Stores' || currentRole === 'Admin';
+-  const canCreateIssue = isStoresOrAdmin && (hasPermission(currentRole, 'issue:create') || currentRole === 'Admin');
++  const canCreateIssue = hasPermission(currentRole, 'issue:create');
+   const [actionError, setActionError] = useState<string | null>(null);
+   const [issues, setIssues] = useState<MaterialIssue[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+diff --git a/frontend/src/components/MaterialMasterView.tsx b/frontend/src/components/MaterialMasterView.tsx
+index bd25825..b53c41a 100644
+--- a/frontend/src/components/MaterialMasterView.tsx
++++ b/frontend/src/components/MaterialMasterView.tsx
+@@ -57,8 +57,8 @@ export const MaterialMasterView: React.FC<MaterialMasterViewProps> = ({
+   const [statusSaving, setStatusSaving] = useState<boolean>(false);
+ 
+   // Retire / reactivate is limited to roles with item:update; requesting new items requires item_request:create.
+-  const canChangeStatus = hasPermission(currentRole, 'item:update') || currentRole === 'Admin';
+-  const canRequestNewItem = hasPermission(currentRole, 'item_request:create') || currentRole === 'Admin';
++  const canChangeStatus = hasPermission(currentRole, 'item:update');
++  const canRequestNewItem = hasPermission(currentRole, 'item_request:create');
+ 
+   // Load departments and the Nomenclature Standard v1.0 categories for the filter dropdowns
+   useEffect(() => {
+diff --git a/frontend/src/components/OpeningBalanceView.tsx b/frontend/src/components/OpeningBalanceView.tsx
+index 5370581..c718495 100644
+--- a/frontend/src/components/OpeningBalanceView.tsx
++++ b/frontend/src/components/OpeningBalanceView.tsx
+@@ -37,7 +37,7 @@ interface PreviewSummary {
+ }
+ 
+ export const OpeningBalanceView: React.FC<OpeningBalanceViewProps> = ({ currentRole, currentUserId }) => {
+-  const canPostOpeningBalances = hasPermission(currentRole, 'opening_balance:post') || currentRole === 'Admin';
++  const canPostOpeningBalances = hasPermission(currentRole, 'opening_balance:post');
+   const [baselineDate, setBaselineDate] = useState<string>('2026-10-12');
+   const [auditRef, setAuditRef] = useState<string>('');
+   const [approverComments, setApproverComments] = useState<string>('');
+diff --git a/frontend/src/components/PhysicalAuditView.tsx b/frontend/src/components/PhysicalAuditView.tsx
+index 10e13a5..ada2c42 100644
+--- a/frontend/src/components/PhysicalAuditView.tsx
++++ b/frontend/src/components/PhysicalAuditView.tsx
+@@ -20,8 +20,8 @@ interface PhysicalAuditViewProps {
+ }
+ 
+ export const PhysicalAuditView: React.FC<PhysicalAuditViewProps> = ({ currentRole }) => {
+-  const canAdjustStock = hasPermission(currentRole, 'stock:adjust') || currentRole === 'Admin';
+-  const canApproveAudit = hasPermission(currentRole, 'stock_audit:approve') || currentRole === 'Admin';
++  const canAdjustStock = hasPermission(currentRole, 'stock:adjust');
++  const canApproveAudit = hasPermission(currentRole, 'stock_audit:approve');
+   const [actionError, setActionError] = useState<string | null>(null);
+   const [audits, setAudits] = useState<PhysicalAudit[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+diff --git a/frontend/src/components/PurchaseOrdersView.tsx b/frontend/src/components/PurchaseOrdersView.tsx
+index 836f4a9..97bed4f 100644
+--- a/frontend/src/components/PurchaseOrdersView.tsx
++++ b/frontend/src/components/PurchaseOrdersView.tsx
+@@ -31,12 +31,12 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
+   preselectedPR,
+   onNavigateToPR,
+ }) => {
++  // Mirrors the role allow-list in backend purchase_orders.py (Purchase, Management, Stores, Admin).
+   const canCreatePO =
+-    hasPermission(currentRole, 'receipt:create') ||
+     currentRole === 'Purchase' ||
+     currentRole === 'Management' ||
+-    currentRole === 'Admin' ||
+-    currentRole === 'Stores';
++    currentRole === 'Stores' ||
++    currentRole === 'Admin';
+   const canApprovePO = hasPermission(currentRole, 'receipt:approve');
+   const [pos, setPos] = useState<PurchaseOrder[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);
+diff --git a/frontend/src/components/ReferenceDataView.tsx b/frontend/src/components/ReferenceDataView.tsx
+index ee68195..b78f92a 100644
+--- a/frontend/src/components/ReferenceDataView.tsx
++++ b/frontend/src/components/ReferenceDataView.tsx
+@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
+ import { Building2, Ruler, ShieldCheck, AlertCircle, Plus, CheckCircle2, X } from 'lucide-react';
+ import type { Department, UOM, UserRole } from '../types';
+ import { apiFetch, readApiError } from '../api/client';
++import { hasPermission } from '../auth/permissions';
+ 
+ interface ReferenceDataViewProps {
+   currentRole?: UserRole | null;
+@@ -29,7 +30,8 @@ export const ReferenceDataView: React.FC<ReferenceDataViewProps> = ({ currentRol
+   const [uomSubmitting, setUomSubmitting] = useState<boolean>(false);
+   const [uomError, setUomError] = useState<string | null>(null);
+ 
+-  const canManage = currentRole === 'Management' || currentRole === 'Admin';
++  const canManageDepartments = hasPermission(currentRole, 'department:manage');
++  const canManageUoms = hasPermission(currentRole, 'uom:manage');
+ 
+   const fetchData = async () => {
+     setLoading(true);
+@@ -193,7 +195,7 @@ export const ReferenceDataView: React.FC<ReferenceDataViewProps> = ({ currentRol
+               </h3>
+               <span className="scope-tag">{departments.length} Active</span>
+             </div>
+-            {canManage && (
++            {canManageDepartments && (
+               <button
+                 type="button"
+                 className="erp-btn btn-sm btn-primary"
+@@ -242,7 +244,7 @@ export const ReferenceDataView: React.FC<ReferenceDataViewProps> = ({ currentRol
+               </h3>
+               <span className="scope-tag">{uoms.length} Controlled</span>
+             </div>
+-            {canManage && (
++            {canManageUoms && (
+               <button
+                 type="button"
+                 className="erp-btn btn-sm btn-primary"
+diff --git a/frontend/src/components/VendorMasterView.tsx b/frontend/src/components/VendorMasterView.tsx
+index 0bb2ef9..e8308c9 100644
+--- a/frontend/src/components/VendorMasterView.tsx
++++ b/frontend/src/components/VendorMasterView.tsx
+@@ -51,7 +51,7 @@ export const VendorMasterView: React.FC<VendorMasterViewProps> = ({ currentRole
+   const [editSubmitting, setEditSubmitting] = useState<boolean>(false);
+   const [successToast, setSuccessToast] = useState<string | null>(null);
+ 
+-  const canManageVendor = hasPermission(currentRole, 'vendor:manage') || currentRole === 'Admin';
++  const canManageVendor = hasPermission(currentRole, 'vendor:manage');
+ 
+   const openEditVendor = (v: Vendor) => {
+     setEditVendorId(v.id);
+diff --git a/frontend/src/components/WasteDispositionView.tsx b/frontend/src/components/WasteDispositionView.tsx
+index 5da0e23..f663a83 100644
+--- a/frontend/src/components/WasteDispositionView.tsx
++++ b/frontend/src/components/WasteDispositionView.tsx
+@@ -22,8 +22,8 @@ interface WasteDispositionViewProps {
+ }
+ 
+ export const WasteDispositionView: React.FC<WasteDispositionViewProps> = ({ currentRole }) => {
+-  const canLogWaste = hasPermission(currentRole, 'waste:log') || currentRole === 'Admin';
+-  const canApproveWaste = hasPermission(currentRole, 'waste:approve') || currentRole === 'Admin';
++  const canLogWaste = hasPermission(currentRole, 'waste:log');
++  const canApproveWaste = hasPermission(currentRole, 'waste:approve');
+   const [actionError, setActionError] = useState<string | null>(null);
+   const [wastes, setWastes] = useState<WasteDisposition[]>([]);
+   const [loading, setLoading] = useState<boolean>(true);

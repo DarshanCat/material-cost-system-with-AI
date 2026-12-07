@@ -20,6 +20,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+
+@pytest.fixture(autouse=True)
+def _grant_admin_all_permissions_for_maker_checker_tests(monkeypatch):
+    """
+    Maker-checker tests verify the defense-in-depth rule that even when a user
+    holds both creation and approval permissions, self-approval is rejected.
+    """
+    from app.core.security import ROLE_PERMISSIONS, UserRole, Permission
+    monkeypatch.setitem(ROLE_PERMISSIONS, UserRole.ADMIN, set(Permission))
 from app.models.department import Department
 from app.models.grn import GRNHeader
 from app.models.issue import MaterialIssueHeader

@@ -1,0 +1,1362 @@
+diff --git a/mes_base/backend/app/api/v1/endpoints/auth.py b/mes_src/backend/app/api/v1/endpoints/auth.py
+index 7147ff6..c29c4e5 100644
+--- a/mes_base/backend/app/api/v1/endpoints/auth.py
++++ b/mes_src/backend/app/api/v1/endpoints/auth.py
+@@ -143,11 +143,11 @@ async def reset_password(
+ async def toggle_status(
+     user_id: uuid.UUID,
+     payload: UserStatusUpdate,
+-    _admin: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
++    admin: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+     db: AsyncSession = Depends(get_db),
+ ) -> UserOut:
+-    """Update active status of a user account (Admin only)."""
+-    return await UserService.toggle_status(db, user_id, payload.is_active)
++    """Update active status of a user account (Admin only). Admins cannot deactivate themselves or the last admin."""
++    return await UserService.toggle_status(db, user_id, payload.is_active, actor_id=admin.id)
+ 
+ 
+ @admin_router.delete(
+@@ -158,9 +158,9 @@ async def toggle_status(
+ )
+ async def delete_user(
+     user_id: uuid.UUID,
+-    _admin: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
++    admin: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+     db: AsyncSession = Depends(get_db),
+ ) -> Response:
+-    """Permanently delete a user account (Admin only). Root administrators are protected."""
+-    await UserService.delete_user(db, user_id)
++    """Permanently delete a user account (Admin only). Admins cannot delete themselves or the last admin."""
++    await UserService.delete_user(db, user_id, actor_id=admin.id)
+     return Response(status_code=status.HTTP_204_NO_CONTENT)
+diff --git a/mes_base/backend/app/core/auth.py b/mes_src/backend/app/core/auth.py
+index 0fd8661..a4822e2 100644
+--- a/mes_base/backend/app/core/auth.py
++++ b/mes_src/backend/app/core/auth.py
+@@ -92,6 +92,11 @@ class AuthenticatedUser:
+ 
+ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+ 
++# Marker added to the claims of tokens this application issued itself (never present in a token from outside).
++NATIVE_CLAIM = "__vspl_native__"
++# A person who still has a temporary password may only look at their own profile and change the password.
++PASSWORD_CHANGE_PATHS = ("/auth/me", "/auth/change-password")
++
+ _current_user: contextvars.ContextVar[AuthenticatedUser | None] = contextvars.ContextVar("current_user", default=None)
+ 
+ # Request-body fields that name the person performing an action. They are never trusted: the
+@@ -133,12 +138,16 @@ def _decode(token: str, settings: Settings) -> dict[str, Any]:
+     secret = settings.SECRET_KEY
+     if secret:
+         try:
+-            return jwt.decode(
++            claims = jwt.decode(
+                 token,
+                 secret,
+                 algorithms=["HS256"],
+                 options={"require": ["exp", "sub"], "verify_aud": False},
+             )
++            claims[NATIVE_CLAIM] = True  # signed by this application itself: checked against the user table
++            return claims
++        except jwt.ExpiredSignatureError:
++            raise
+         except jwt.PyJWTError:
+             pass
+ 
+@@ -153,7 +162,8 @@ def _decode(token: str, settings: Settings) -> dict[str, Any]:
+         return jwt.decode(token, signing_key, algorithms=["ES256", "RS256"], **kwargs)
+     if settings.SUPABASE_JWT_SECRET:
+         return jwt.decode(token, settings.SUPABASE_JWT_SECRET, algorithms=["HS256"], **kwargs)
+-    raise AuthNotConfiguredError()
++    # No other verifier is configured: a token this application did not sign is simply invalid (401).
++    raise jwt.InvalidTokenError("token is not signed by this application")
+ 
+ 
+ def user_from_claims(claims: dict[str, Any], settings: Settings) -> AuthenticatedUser:
+@@ -171,6 +181,41 @@ def user_from_claims(claims: dict[str, Any], settings: Settings) -> Authenticate
+     return AuthenticatedUser(id=str(claims["sub"]), email=email, name=name, roles=frozenset(roles))
+ 
+ 
++async def _user_from_directory(request: Request, claims: dict[str, Any]) -> AuthenticatedUser:
++    """Identity for a token this application issued: the CURRENT user record decides, not the token.
++
++    A deactivated or deleted account stops working at once, role changes apply at once, and a person who still has a
++    temporary password cannot use anything except changing it (the browser redirect alone is not a control).
++    """
++    import uuid
++
++    # Imported here: the user service imports this module for the Role enum.
++    from app.db.session import get_session_factory
++    from app.services.user_service import UserService
++
++    try:
++        user_id = uuid.UUID(str(claims["sub"]))
++    except (ValueError, KeyError):
++        raise AuthenticationError("Invalid authentication token", code="INVALID_TOKEN") from None
++    async with get_session_factory()() as session:
++        record = await UserService.get_by_id(session, user_id)
++    if record is None or not record.is_active:
++        raise AuthenticationError("This account is not active. Contact the administrator.", code="ACCOUNT_INACTIVE")
++    if record.must_change_password and not request.url.path.endswith(PASSWORD_CHANGE_PATHS):
++        raise AppException(
++            message="Your password is temporary. Set a new password before using the application.",
++            code="PASSWORD_CHANGE_REQUIRED",
++            status_code=status.HTTP_403_FORBIDDEN,
++        )
++    roles: set[Role] = set()
++    for r in (record.roles or [record.role]):
++        try:
++            roles.add(Role(str(r).upper()))
++        except ValueError:
++            logger.warning("Ignoring unknown stored role %r", r)
++    return AuthenticatedUser(id=str(record.id), email=record.email, name=record.full_name or record.email, roles=frozenset(roles))
++
++
+ async def get_current_user(request: Request) -> AuthenticatedUser:
+     """Verify the bearer token and return the authenticated user (401 otherwise)."""
+     settings = get_settings()
+@@ -205,7 +250,10 @@ async def get_current_user(request: Request) -> AuthenticatedUser:
+         logger.info("Rejected bearer token: %s", type(exc).__name__)
+         raise AuthenticationError("Invalid authentication token", code="INVALID_TOKEN") from None
+ 
+-    user = user_from_claims(claims, settings)
++    if claims.pop(NATIVE_CLAIM, False):
++        user = await _user_from_directory(request, claims)
++    else:
++        user = user_from_claims(claims, settings)
+     # Read-only users cannot call state-changing routes.
+     if request.method not in SAFE_METHODS and not user.can_write:
+         raise PermissionDeniedError("Your account has read-only access.")
+diff --git a/mes_base/backend/app/core/config.py b/mes_src/backend/app/core/config.py
+index a179469..1d19e35 100644
+--- a/mes_base/backend/app/core/config.py
++++ b/mes_src/backend/app/core/config.py
+@@ -33,6 +33,17 @@ class Settings(BaseSettings):
+         description="Cryptographic secret key for signing tokens and sessions.",
+     )
+     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
++    # Lifetime of a signed-in session token (native login). Shorter than the old 7 days.
++    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=480, ge=5, le=1440)
++    # Sign-in protection: after this many wrong passwords for an account (or from one address) it is locked briefly.
++    LOGIN_MAX_FAILURES: int = Field(default=5, ge=3, le=20)
++    LOGIN_LOCKOUT_MINUTES: int = Field(default=15, ge=1, le=240)
++    # First administrator(s): comma-separated e-mails created ONLY if missing, with BOOTSTRAP_ADMIN_PASSWORD as a temporary
++    # password that must be changed at first sign-in. Existing accounts are never modified by start-up.
++    BOOTSTRAP_ADMIN_EMAILS: str = ""
++    BOOTSTRAP_ADMIN_PASSWORD: SecretStr | None = None
++    # Interactive API documentation: default on outside production, off in production unless set explicitly.
++    ENABLE_API_DOCS: bool | None = None
+ 
+     # Authentication (D-07): Supabase Auth JWTs. Roles come from the token's app_metadata
+     # (writable only by project admins, never by the user).
+@@ -182,8 +193,25 @@ class Settings(BaseSettings):
+ 
+     @property
+     def openapi_enabled(self) -> bool:
+-        """Disable public OpenAPI docs in production unless explicitly overridden."""
+-        return not self.is_production or self.DEBUG
++        """Public OpenAPI docs are off in production; DEBUG alone no longer turns them on."""
++        if self.ENABLE_API_DOCS is not None:
++            return self.ENABLE_API_DOCS
++        return not self.is_production
++
++    def production_problems(self) -> list[str]:
++        """Unsafe settings that must stop a production start (empty when the configuration is acceptable)."""
++        if not self.is_production:
++            return []
++        problems: list[str] = []
++        if self.SECRET_KEY.startswith("vspl_insecure_default") or len(self.SECRET_KEY) < 32:
++            problems.append("SECRET_KEY is the default or shorter than 32 characters")
++        if "*" in self.cors_origin_list:
++            problems.append("CORS_ORIGINS allows every website (*)")
++        if not self.AUTH_REQUIRED:
++            problems.append("AUTH_REQUIRED is false")
++        if self.DEBUG:
++            problems.append("DEBUG is true")
++        return problems
+ 
+ 
+ @lru_cache
+diff --git a/mes_src/backend/app/core/login_guard.py b/mes_src/backend/app/core/login_guard.py
+new file mode 100644
+index 0000000..3f73a56
+--- /dev/null
++++ b/mes_src/backend/app/core/login_guard.py
+@@ -0,0 +1,71 @@
++"""Brute-force protection for the sign-in endpoint.
++
++Failed sign-ins are counted per account (e-mail) and per client address. After ``LOGIN_MAX_FAILURES`` failures within the
++lock-out window the account/address is refused for ``LOGIN_LOCKOUT_MINUTES`` without checking the password, and every
++refusal looks the same as a wrong password, so the answer does not reveal whether an account exists.
++
++The counters live in memory of one server process. With several instances an attacker gets one allowance per instance,
++which still turns an unlimited guessing rate into a handful of tries; the password hash is also deliberately slow.
++"""
++
++from __future__ import annotations
++
++import threading
++import time
++from collections import deque
++
++_MAX_TRACKED = 20000
++
++
++class LoginGuard:
++    def __init__(self) -> None:
++        self._lock = threading.Lock()
++        self._failures: dict[str, deque[float]] = {}
++        self._locked_until: dict[str, float] = {}
++
++    @staticmethod
++    def _keys(email: str, client: str) -> list[str]:
++        # Per account only. The caller address is not used: behind the proxy every request can appear to come from the
++        # same internal address, and a spoofable header must not be able to lock other people out.
++        return [f"acct:{email.strip().lower()}"]
++
++    def is_locked(self, email: str, client: str, *, now: float | None = None) -> bool:
++        now = time.time() if now is None else now
++        with self._lock:
++            for key in self._keys(email, client):
++                until = self._locked_until.get(key)
++                if until is not None:
++                    if until > now:
++                        return True
++                    self._locked_until.pop(key, None)
++                    self._failures.pop(key, None)
++        return False
++
++    def record_failure(self, email: str, client: str, *, max_failures: int, lockout_seconds: int, now: float | None = None) -> None:
++        now = time.time() if now is None else now
++        with self._lock:
++            if len(self._failures) > _MAX_TRACKED:
++                self._failures.clear()
++                self._locked_until.clear()
++            for key in self._keys(email, client):
++                window = self._failures.setdefault(key, deque())
++                window.append(now)
++                while window and window[0] < now - lockout_seconds:
++                    window.popleft()
++                # An address is shared by many people behind one office connection: allow it more tries than one account.
++                limit = max_failures * 4 if key.startswith("addr:") else max_failures
++                if len(window) >= limit:
++                    self._locked_until[key] = now + lockout_seconds
++
++    def record_success(self, email: str, client: str) -> None:
++        with self._lock:
++            self._failures.pop(f"acct:{email.strip().lower()}", None)
++            self._locked_until.pop(f"acct:{email.strip().lower()}", None)
++
++    def reset(self) -> None:
++        with self._lock:
++            self._failures.clear()
++            self._locked_until.clear()
++
++
++login_guard = LoginGuard()
+diff --git a/mes_base/backend/app/core/security.py b/mes_src/backend/app/core/security.py
+index 6cbdf38..e7cb8fc 100644
+--- a/mes_base/backend/app/core/security.py
++++ b/mes_src/backend/app/core/security.py
+@@ -34,10 +34,13 @@ def generate_temp_password(length: int = 14) -> str:
+     return "".join(chars)
+ 
+ 
++PBKDF2_ITERATIONS = 600_000  # current OWASP guidance for PBKDF2-HMAC-SHA256; older hashes still verify and are upgraded at sign-in
++
++
+ def hash_password(password: str) -> str:
+-    """Hash password using PBKDF2-HMAC-SHA256 with 100,000 iterations and a random 16-byte salt."""
++    """Hash password using PBKDF2-HMAC-SHA256 with 600,000 iterations and a random 16-byte salt."""
+     salt = os.urandom(16)
+-    iterations = 100_000
++    iterations = PBKDF2_ITERATIONS
+     hash_bytes = hashlib.pbkdf2_hmac(
+         "sha256",
+         password.encode("utf-8"),
+@@ -67,10 +70,37 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
+     return False
+ 
+ 
++def needs_rehash(hashed_password: str) -> bool:
++    """True for a valid stored hash made with fewer iterations than the current standard."""
++    parts = hashed_password.split("$")
++    try:
++        return len(parts) == 4 and parts[0] == "pbkdf2_sha256" and int(parts[1]) < PBKDF2_ITERATIONS
++    except ValueError:
++        return False
++
++
++# Verified against when the account does not exist, so a wrong e-mail takes as long as a wrong password.
++DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
++
++
++def password_policy_error(password: str, email: str | None = None) -> str | None:
++    """Reason a new password is not acceptable, or None. Length, mixed case and a digit; not the e-mail name."""
++    if len(password) < 10:
++        return "The password must be at least 10 characters long."
++    if not any(c.islower() for c in password) or not any(c.isupper() for c in password):
++        return "The password must contain both upper-case and lower-case letters."
++    if not any(c.isdigit() for c in password):
++        return "The password must contain at least one number."
++    if email and email.split("@")[0].lower() in password.lower() and len(email.split("@")[0]) >= 4:
++        return "The password must not contain your e-mail name."
++    return None
++
++
+ def create_access_token(data: dict[str, Any], expires_delta: timedelta | None = None) -> str:
+-    """Create a signed JWT access token."""
++    """Create a signed JWT access token (default lifetime ACCESS_TOKEN_EXPIRE_MINUTES)."""
+     settings = get_settings()
+     to_encode = data.copy()
+-    expire = datetime.now(UTC) + (expires_delta or timedelta(days=7))
+-    to_encode.update({"exp": expire})
++    now = datetime.now(UTC)
++    expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
++    to_encode.update({"exp": expire, "iat": now, "iss": "vspl-mes"})
+     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm="HS256")
+diff --git a/mes_base/backend/app/main.py b/mes_src/backend/app/main.py
+index 11f4234..be3f6cb 100644
+--- a/mes_base/backend/app/main.py
++++ b/mes_src/backend/app/main.py
+@@ -2,7 +2,7 @@ import logging
+ from collections.abc import AsyncGenerator
+ from contextlib import asynccontextmanager
+ 
+-from fastapi import FastAPI
++from fastapi import FastAPI, Request
+ from fastapi.middleware.cors import CORSMiddleware
+ from fastapi.responses import RedirectResponse
+ 
+@@ -60,6 +60,9 @@ def create_application() -> FastAPI:
+     """Application factory for VSPL Manufacturing Engineering API."""
+     settings = get_settings()
+     ensure_database_target_allowed(settings)  # never start against a hosted database by accident
++    problems = settings.production_problems()
++    if problems:  # an unsafe production configuration must stop the start, not run quietly
++        raise RuntimeError("Refusing to start in production: " + "; ".join(problems) + ".")
+ 
+     # Configure structured logging
+     setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
+@@ -83,13 +86,28 @@ def create_application() -> FastAPI:
+     # Register Request Correlation ID Middleware
+     app.add_middleware(CorrelationIdMiddleware)
+ 
+-    # Configure CORS
++    # Security headers on every response (the API is authenticated with bearer tokens, so responses must not be cached).
++    @app.middleware("http")
++    async def security_headers(request: Request, call_next):
++        response = await call_next(request)
++        response.headers.setdefault("X-Content-Type-Options", "nosniff")
++        response.headers.setdefault("X-Frame-Options", "DENY")
++        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
++        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
++        if request.url.path.startswith(settings.API_V1_PREFIX) or request.url.path.startswith("/api/"):
++            response.headers["Cache-Control"] = "no-store"
++        if settings.is_production:
++            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
++        return response
++
++    # Configure CORS (credentials are never combined with a wildcard origin)
++    cors_origins = settings.cors_origin_list
+     app.add_middleware(
+         CORSMiddleware,
+-        allow_origins=settings.cors_origin_list,
+-        allow_credentials=True,
+-        allow_methods=["*"],
+-        allow_headers=["*"],
++        allow_origins=cors_origins,
++        allow_credentials="*" not in cors_origins,
++        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
++        allow_headers=["Authorization", "Content-Type", "X-Correlation-ID", "X-Request-ID"],
+     )
+ 
+     # Register uniform error handlers
+diff --git a/mes_src/backend/app/maintenance/set_temp_password.py b/mes_src/backend/app/maintenance/set_temp_password.py
+new file mode 100644
+index 0000000..77894ff
+--- /dev/null
++++ b/mes_src/backend/app/maintenance/set_temp_password.py
+@@ -0,0 +1,50 @@
++"""One-off administrator tool: give existing accounts a new temporary password and require a change at next sign-in.
++
++    python -m app.maintenance.set_temp_password --email a@company.com [--email b@company.com]
++
++The new password is read from the TEMP_PASSWORD environment variable (supply it from a secret). When it is not set a long
++random one is generated and discarded, which locks the account until an administrator resets it from the application.
++The password is never printed or logged. Nothing else about the account (role, active flag) is changed.
++"""
++
++from __future__ import annotations
++
++import argparse
++import asyncio
++import os
++import secrets
++import sys
++
++from app.core.security import hash_password
++from app.db.session import close_db_connections, get_session_factory
++from app.services.user_service import UserService
++
++
++async def _run(emails: list[str]) -> int:
++    supplied = os.environ.get("TEMP_PASSWORD", "")
++    missing = 0
++    async with get_session_factory()() as session:
++        for raw in emails:
++            email = raw.strip().lower()
++            user = await UserService.get_by_email(session, email)
++            if user is None:
++                print(f"NOT FOUND: {email}")
++                missing += 1
++                continue
++            user.hashed_password = hash_password(supplied or secrets.token_urlsafe(32))
++            user.must_change_password = True
++            print(f"UPDATED: {email} ({'temporary password from secret' if supplied else 'random, unknown password'})")
++        await session.commit()
++    await close_db_connections()
++    return 1 if missing else 0
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--email", action="append", required=True, help="account e-mail (repeat for several)")
++    args = parser.parse_args()
++    sys.exit(asyncio.run(_run(args.email)))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/mes_base/backend/app/services/user_service.py b/mes_src/backend/app/services/user_service.py
+index 7bdc07f..ba78272 100644
+--- a/mes_base/backend/app/services/user_service.py
++++ b/mes_src/backend/app/services/user_service.py
+@@ -11,8 +11,18 @@ from sqlalchemy import select
+ from sqlalchemy.ext.asyncio import AsyncSession
+ 
+ from app.core.auth import Role
++from app.core.config import get_settings
+ from app.core.errors import AppException, NotFoundError
+-from app.core.security import create_access_token, generate_temp_password, hash_password, verify_password
++from app.core.login_guard import login_guard
++from app.core.security import (
++    DUMMY_PASSWORD_HASH,
++    create_access_token,
++    generate_temp_password,
++    hash_password,
++    needs_rehash,
++    password_policy_error,
++    verify_password,
++)
+ from app.models.user import User
+ from app.schemas.user import AdminUserCreate, AdminUserResponse, ChangePasswordRequest, LoginResponse, UserOut
+ 
+@@ -48,26 +58,43 @@ class UserService:
+         return res.scalar_one_or_none()
+ 
+     @staticmethod
+-    async def authenticate(db: AsyncSession, email: str, plain_password: str) -> LoginResponse:
++    async def authenticate(
++        db: AsyncSession, email: str, plain_password: str, client: str = ""
++    ) -> LoginResponse:
++        settings = get_settings()
++        invalid = AppException(
++            message="Invalid email or password.",
++            code="INVALID_CREDENTIALS",
++            status_code=status.HTTP_401_UNAUTHORIZED,
++        )
++        lockout_seconds = settings.LOGIN_LOCKOUT_MINUTES * 60
++        # A locked account/address is refused without looking at the password, and the answer is identical to a
++        # wrong password so it does not reveal whether the account exists.
++        if login_guard.is_locked(email, client):
++            logger.warning("Sign-in refused (locked): %s from %s", email.strip().lower(), client or "unknown")
++            raise invalid
++
+         user = await UserService.get_by_email(db, email)
+-        if not user:
+-            raise AppException(
+-                message="Invalid email or password.",
+-                code="INVALID_CREDENTIALS",
+-                status_code=status.HTTP_401_UNAUTHORIZED,
++        # Always run one password check, so an unknown e-mail takes as long as a wrong password.
++        password_ok = verify_password(plain_password, user.hashed_password if user else DUMMY_PASSWORD_HASH)
++        if user is None or not password_ok:
++            login_guard.record_failure(
++                email, client, max_failures=settings.LOGIN_MAX_FAILURES, lockout_seconds=lockout_seconds
+             )
++            logger.warning("Failed sign-in for %s from %s", email.strip().lower(), client or "unknown")
++            raise invalid
+         if not user.is_active:
+             raise AppException(
+                 message="Account is inactive. Please contact system administrator.",
+                 code="ACCOUNT_INACTIVE",
+                 status_code=status.HTTP_403_FORBIDDEN,
+             )
+-        if not verify_password(plain_password, user.hashed_password):
+-            raise AppException(
+-                message="Invalid email or password.",
+-                code="INVALID_CREDENTIALS",
+-                status_code=status.HTTP_401_UNAUTHORIZED,
+-            )
++        login_guard.record_success(email, client)
++
++        if needs_rehash(user.hashed_password):  # upgrade an old, cheaper hash now that we hold the plain password
++            user.hashed_password = hash_password(plain_password)
++            await db.commit()
++            await db.refresh(user)
+ 
+         token_roles = user.roles if user.roles else [user.role]
+         token_payload = {
+@@ -84,6 +111,7 @@ class UserService:
+             },
+         }
+         token = create_access_token(token_payload)
++        logger.info("Signed in: %s", user.email)
+ 
+         return LoginResponse(
+             access_token=token,
+@@ -110,6 +138,14 @@ class UserService:
+ 
+         temp_password = generate_temp_password(14)
+         role_val = data.role.upper().strip()
++        try:
++            Role(role_val)
++        except ValueError:
++            raise AppException(
++                message=f"Unknown role '{data.role}'. Allowed: {', '.join(r.value for r in Role)}.",
++                code="INVALID_ROLE",
++                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
++            ) from None
+         roles_list = [role_val]
+         if role_val == Role.ADMIN.value:
+             roles_list = ALL_ADMIN_ROLES
+@@ -134,6 +170,13 @@ class UserService:
+             temporary_password=temp_password,
+         )
+ 
++    @staticmethod
++    async def _active_admin_count(db: AsyncSession) -> int:
++        rows = (
++            await db.execute(select(User).where(User.is_active.is_(True), User.role == Role.ADMIN.value))
++        ).scalars().all()
++        return len(rows)
++
+     @staticmethod
+     async def reset_password(db: AsyncSession, user_id: uuid.UUID) -> AdminUserResponse:
+         user = await UserService.get_by_id(db, user_id)
+@@ -153,10 +196,25 @@ class UserService:
+         )
+ 
+     @staticmethod
+-    async def toggle_status(db: AsyncSession, user_id: uuid.UUID, is_active: bool) -> UserOut:
++    async def toggle_status(
++        db: AsyncSession, user_id: uuid.UUID, is_active: bool, actor_id: str | None = None
++    ) -> UserOut:
+         user = await UserService.get_by_id(db, user_id)
+         if not user:
+             raise NotFoundError(entity="User", entity_id=str(user_id))
++        if not is_active:
++            if actor_id and str(user.id) == actor_id:
++                raise AppException(
++                    message="You cannot deactivate your own account.",
++                    code="CANNOT_DEACTIVATE_SELF",
++                    status_code=status.HTTP_409_CONFLICT,
++                )
++            if user.role == Role.ADMIN.value and user.is_active and await UserService._active_admin_count(db) <= 1:
++                raise AppException(
++                    message="Cannot deactivate the last active administrator.",
++                    code="LAST_ADMIN",
++                    status_code=status.HTTP_409_CONFLICT,
++                )
+ 
+         user.is_active = is_active
+         await db.commit()
+@@ -165,20 +223,22 @@ class UserService:
+         return UserOut.model_validate(user)
+ 
+     @staticmethod
+-    async def delete_user(db: AsyncSession, user_id: uuid.UUID) -> None:
++    async def delete_user(db: AsyncSession, user_id: uuid.UUID, actor_id: str | None = None) -> None:
+         user = await UserService.get_by_id(db, user_id)
+         if not user:
+             raise NotFoundError(entity="User", entity_id=str(user_id))
+ 
+-        protected = {
+-            "aravind.gurudev@vijayspheroidals.com",
+-            "data.analyst@vijayspheroidals.com",
+-        }
+-        if user.email.lower().strip() in protected:
++        if actor_id and str(user.id) == actor_id:
+             raise AppException(
+-                message=f"Root administrator account '{user.email}' cannot be deleted.",
+-                code="CANNOT_DELETE_ROOT_ADMIN",
+-                status_code=status.HTTP_400_BAD_REQUEST,
++                message="You cannot delete your own account.",
++                code="CANNOT_DELETE_SELF",
++                status_code=status.HTTP_409_CONFLICT,
++            )
++        if user.role == Role.ADMIN.value and user.is_active and await UserService._active_admin_count(db) <= 1:
++            raise AppException(
++                message="Cannot delete the last active administrator.",
++                code="LAST_ADMIN",
++                status_code=status.HTTP_409_CONFLICT,
+             )
+ 
+         await db.delete(user)
+@@ -199,6 +259,11 @@ class UserService:
+                 code="INVALID_PASSWORD",
+                 status_code=status.HTTP_400_BAD_REQUEST,
+             )
++        problem = password_policy_error(data.new_password, user.email)
++        if problem is None and data.new_password == data.current_password:
++            problem = "The new password must be different from the current one."
++        if problem:
++            raise AppException(message=problem, code="WEAK_PASSWORD", status_code=status.HTTP_422_UNPROCESSABLE_ENTITY)
+ 
+         user.hashed_password = hash_password(data.new_password)
+         user.must_change_password = False
+@@ -209,43 +274,34 @@ class UserService:
+ 
+     @staticmethod
+     async def bootstrap_admins(db: AsyncSession) -> None:
+-        """Seed or update initial system administrators."""
+-        admin_accounts = [
+-            {
+-                "email": "aravind.gurudev@vijayspheroidals.com",
+-                "full_name": "Aravind Gurudev",
+-                "password": "Vijdat@45$",
+-            },
+-            {
+-                "email": "data.analyst@vijayspheroidals.com",
+-                "full_name": "Data Analyst",
+-                "password": "Vijdat@45$",
+-            },
+-        ]
+-
+-        for acc in admin_accounts:
+-            email = acc["email"].lower().strip()
+-            user = await UserService.get_by_email(db, email)
+-            if not user:
+-                user = User(
++        """Create the first administrator(s) named in BOOTSTRAP_ADMIN_EMAILS, only if they do not exist yet.
++
++        The temporary password comes from the BOOTSTRAP_ADMIN_PASSWORD secret (never from source code) and must be
++        changed at first sign-in. An account that already exists is NEVER modified here, so a restart cannot reset a
++        password, re-activate an account or restore a role.
++        """
++        settings = get_settings()
++        emails = [e.strip().lower() for e in settings.BOOTSTRAP_ADMIN_EMAILS.split(",") if e.strip()]
++        secret = settings.BOOTSTRAP_ADMIN_PASSWORD.get_secret_value() if settings.BOOTSTRAP_ADMIN_PASSWORD else ""
++        if not emails or not secret:
++            return
++        created = 0
++        for email in emails:
++            if await UserService.get_by_email(db, email):
++                continue
++            db.add(
++                User(
+                     email=email,
+-                    full_name=acc["full_name"],
+-                    hashed_password=hash_password(acc["password"]),
++                    full_name=email.split("@")[0].replace(".", " ").title(),
++                    hashed_password=hash_password(secret),
+                     role=Role.ADMIN.value,
+                     roles=ALL_ADMIN_ROLES,
+                     department="Engineering & Management",
+                     is_active=True,
+-                    must_change_password=False,
++                    must_change_password=True,
+                 )
+-                db.add(user)
+-                logger.info("Bootstrapped administrator account: %s", email)
+-            else:
+-                # Update password and ensure admin role
+-                user.hashed_password = hash_password(acc["password"])
+-                user.role = Role.ADMIN.value
+-                user.roles = ALL_ADMIN_ROLES
+-                user.is_active = True
+-                user.must_change_password = False
+-                logger.info("Synchronized administrator account: %s", email)
+-
+-        await db.commit()
++            )
++            created += 1
++            logger.info("Bootstrapped administrator account: %s (temporary password, change required)", email)
++        if created:
++            await db.commit()
+diff --git a/mes_base/backend/tests/test_auth_admin.py b/mes_src/backend/tests/test_auth_admin.py
+index d2d2a49..0f67231 100644
+--- a/mes_base/backend/tests/test_auth_admin.py
++++ b/mes_src/backend/tests/test_auth_admin.py
+@@ -1,150 +1,117 @@
++"""Native sign-in against the database: bootstrap administrator, forced password change, admin user management.
++
++Needs the local test PostgreSQL (see conftest). The administrator is created from the BOOTSTRAP_ADMIN_* settings: there is
++no password in the source code.
++"""
++
++import uuid
++
+ import pytest
+ from httpx import AsyncClient
++from pydantic import SecretStr
+ 
++from app.core.config import get_settings
++from app.core.login_guard import login_guard
+ from app.db.session import get_session_factory
+ from app.services.user_service import UserService
+ 
++BOOTSTRAP_SECRET = "Bootstrap-Temp-Secret-77"
++
+ 
+ @pytest.mark.asyncio
+-async def test_bootstrapped_admins_and_login(anon_client: AsyncClient) -> None:
+-    # 1. Ensure tables exist & Bootstrap admins
++async def test_bootstrapped_admin_login_password_change_and_user_management(anon_client: AsyncClient, monkeypatch) -> None:
+     from app.db.base import Base
+     from app.db.session import get_engine
+     import app.models  # noqa: F401
+ 
++    login_guard.reset()
+     engine = get_engine()
+     async with engine.begin() as conn:
+         await conn.run_sync(Base.metadata.create_all)
+ 
+-    session_factory = get_session_factory()
+-    async with session_factory() as session:
++    suffix = uuid.uuid4().hex[:8]
++    admin_email = f"boot.{suffix}@example.test"
++    settings = get_settings()
++    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_EMAILS", admin_email)
++    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_PASSWORD", SecretStr(BOOTSTRAP_SECRET))
++    async with get_session_factory()() as session:
+         await UserService.bootstrap_admins(session)
+ 
+-    # 2. Test successful admin login
+-    resp = await anon_client.post(
+-        "/api/v1/auth/login",
+-        json={
+-            "email": "aravind.gurudev@vijayspheroidals.com",
+-            "password": "Vijdat@45$",
+-        },
+-    )
+-    assert resp.status_code == 200, resp.text
+-    data = resp.json()
+-    assert "access_token" in data
+-    assert data["user"]["email"] == "aravind.gurudev@vijayspheroidals.com"
+-    assert data["user"]["role"] == "ADMIN"
+-    token = data["access_token"]
+-
+-    # 3. Test second admin login
+-    resp2 = await anon_client.post(
+-        "/api/v1/auth/login",
+-        json={
+-            "email": "data.analyst@vijayspheroidals.com",
+-            "password": "Vijdat@45$",
+-        },
+-    )
+-    assert resp2.status_code == 200
+-    assert resp2.json()["user"]["role"] == "ADMIN"
+-
+-    # 4. Test wrong password
+-    bad_resp = await anon_client.post(
+-        "/api/v1/auth/login",
+-        json={
+-            "email": "aravind.gurudev@vijayspheroidals.com",
+-            "password": "WrongPassword123!",
+-        },
+-    )
+-    assert bad_resp.status_code == 401
+-
+-    # 5. Test /api/v1/auth/me
+-    headers = {"Authorization": f"Bearer {token}"}
+-    me_resp = await anon_client.get("/api/v1/auth/me", headers=headers)
+-    assert me_resp.status_code == 200
+-    assert me_resp.json()["email"] == "aravind.gurudev@vijayspheroidals.com"
+-
+-    # 6. Test Admin list users
+-    list_resp = await anon_client.get("/api/v1/admin/users", headers=headers)
+-    assert list_resp.status_code == 200
+-    users = list_resp.json()
+-    emails = [u["email"] for u in users]
+-    assert "aravind.gurudev@vijayspheroidals.com" in emails
+-    assert "data.analyst@vijayspheroidals.com" in emails
+-
+-    # 7. Test Admin create user with system-generated password
+-    import uuid
+-    suffix = uuid.uuid4().hex[:8]
+-    test_user_email = f"ramesh.{suffix}@vijayspheroidals.com"
++    # Bootstrapping again never resets an existing account (a changed password stays changed; see below).
++    wrong = await anon_client.post("/api/v1/auth/login", json={"email": admin_email, "password": "WrongPassword123!"})
++    assert wrong.status_code == 401
+ 
+-    create_resp = await anon_client.post(
+-        "/api/v1/admin/users",
+-        headers=headers,
+-        json={
+-            "full_name": f"Ramesh Quality {suffix}",
+-            "email": test_user_email,
+-            "role": "QUALITY_MANAGER",
+-            "department": "Quality Assurance",
+-        },
+-    )
+-    assert create_resp.status_code == 201, create_resp.text
+-    create_data = create_resp.json()
+-    assert "temporary_password" in create_data
+-    temp_pw = create_data["temporary_password"]
+-    assert len(temp_pw) >= 12
+-    assert create_data["user"]["must_change_password"] is True
+-    new_user_id = create_data["user"]["id"]
+-
+-    # 8. Test Login with the system-generated password
+-    user_login_resp = await anon_client.post(
+-        "/api/v1/auth/login",
+-        json={
+-            "email": test_user_email,
+-            "password": temp_pw,
+-        },
++    login = await anon_client.post("/api/v1/auth/login", json={"email": admin_email, "password": BOOTSTRAP_SECRET})
++    assert login.status_code == 200, login.text
++    assert login.json()["user"]["role"] == "ADMIN" and login.json()["user"]["must_change_password"] is True
++    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
++    admin_id = login.json()["user"]["id"]
++
++    # A temporary password allows only the profile and the password change; the server enforces it.
++    assert (await anon_client.get("/api/v1/auth/me", headers=headers)).status_code == 200
++    blocked = await anon_client.get("/api/v1/admin/users", headers=headers)
++    assert blocked.status_code == 403 and "PASSWORD_CHANGE_REQUIRED" in blocked.text
++
++    weak = await anon_client.post(
++        "/api/v1/auth/change-password", headers=headers, json={"current_password": BOOTSTRAP_SECRET, "new_password": "weakpassword1"}
+     )
+-    assert user_login_resp.status_code == 200
+-    user_token = user_login_resp.json()["access_token"]
+-    user_headers = {"Authorization": f"Bearer {user_token}"}
+-
+-    # 9. Test Change password
+-    change_resp = await anon_client.post(
+-        "/api/v1/auth/change-password",
+-        headers=user_headers,
+-        json={
+-            "current_password": temp_pw,
+-            "new_password": "NewPermanentPassword!123",
+-        },
++    assert weak.status_code == 422
++    changed = await anon_client.post(
++        "/api/v1/auth/change-password", headers=headers, json={"current_password": BOOTSTRAP_SECRET, "new_password": "Permanent-Admin-Pass-42"}
+     )
+-    assert change_resp.status_code == 200
+-    assert change_resp.json()["must_change_password"] is False
++    assert changed.status_code == 200 and changed.json()["must_change_password"] is False
+ 
+-    # 10. Test Admin reset password
+-    reset_resp = await anon_client.post(
+-        f"/api/v1/admin/users/{new_user_id}/reset-password",
+-        headers=headers,
+-    )
+-    assert reset_resp.status_code == 200
+-    reset_temp_pw = reset_resp.json()["temporary_password"]
+-    assert reset_temp_pw != temp_pw
++    async with get_session_factory()() as session:  # a restart must not reset the password back
++        await UserService.bootstrap_admins(session)
++    again = await anon_client.post("/api/v1/auth/login", json={"email": admin_email, "password": BOOTSTRAP_SECRET})
++    assert again.status_code == 401
+ 
+-    # 11. Test deleting user
+-    del_resp = await anon_client.delete(
+-        f"/api/v1/admin/users/{new_user_id}",
+-        headers=headers,
+-    )
+-    assert del_resp.status_code == 204
++    listed = await anon_client.get("/api/v1/admin/users", headers=headers)
++    assert listed.status_code == 200 and admin_email in [u["email"] for u in listed.json()]
+ 
+-    # 12. Verify user was removed
+-    get_after_del = await anon_client.get(
+-        f"/api/v1/admin/users",
+-        headers=headers,
++    # Admin creates a user with a system-generated temporary password.
++    user_email = f"ramesh.{suffix}@example.test"
++    unknown_role = await anon_client.post(
++        "/api/v1/admin/users", headers=headers, json={"full_name": "Ramesh Quality", "email": user_email, "role": "SUPERUSER"}
+     )
+-    assert test_user_email not in [u["email"] for u in get_after_del.json()]
+-
+-    # 13. Verify cannot delete root admin
+-    admin_id = data["user"]["id"]
+-    bad_del = await anon_client.delete(
+-        f"/api/v1/admin/users/{admin_id}",
++    assert unknown_role.status_code == 422
++    created = await anon_client.post(
++        "/api/v1/admin/users",
+         headers=headers,
++        json={"full_name": f"Ramesh Quality {suffix}", "email": user_email, "role": "QUALITY_MANAGER", "department": "Quality Assurance"},
++    )
++    assert created.status_code == 201, created.text
++    temp_pw = created.json()["temporary_password"]
++    assert len(temp_pw) >= 12 and created.json()["user"]["must_change_password"] is True
++    new_user_id = created.json()["user"]["id"]
++
++    user_login = await anon_client.post("/api/v1/auth/login", json={"email": user_email, "password": temp_pw})
++    assert user_login.status_code == 200
++    user_headers = {"Authorization": f"Bearer {user_login.json()['access_token']}"}
++    assert (await anon_client.get("/api/v1/parts", headers=user_headers)).status_code == 403  # temporary password
++    done = await anon_client.post(
++        "/api/v1/auth/change-password", headers=user_headers, json={"current_password": temp_pw, "new_password": "Quality-Perm-Pass-99"}
+     )
+-    assert bad_del.status_code == 400
+-    assert "Root administrator" in bad_del.text
++    assert done.status_code == 200
++    assert (await anon_client.get("/api/v1/auth/me", headers=user_headers)).status_code == 200
++    assert (await anon_client.get("/api/v1/admin/users", headers=user_headers)).status_code == 403  # not an administrator
++
++    # Password reset takes effect immediately on the already-issued token.
++    reset = await anon_client.post(f"/api/v1/admin/users/{new_user_id}/reset-password", headers=headers)
++    assert reset.status_code == 200 and reset.json()["temporary_password"] != temp_pw
++    assert (await anon_client.get("/api/v1/parts", headers=user_headers)).status_code == 403
++
++    # Deactivation takes effect immediately too.
++    off = await anon_client.post(f"/api/v1/admin/users/{new_user_id}/status", headers=headers, json={"is_active": False})
++    assert off.status_code == 200
++    assert (await anon_client.get("/api/v1/auth/me", headers=user_headers)).status_code == 401
++    inactive_login = await anon_client.post("/api/v1/auth/login", json={"email": user_email, "password": reset.json()["temporary_password"]})
++    assert inactive_login.status_code == 403
++
++    # Safeguards: an administrator cannot delete or deactivate themselves.
++    assert (await anon_client.delete(f"/api/v1/admin/users/{admin_id}", headers=headers)).status_code == 409
++    assert (await anon_client.post(f"/api/v1/admin/users/{admin_id}/status", headers=headers, json={"is_active": False})).status_code == 409
++
++    assert (await anon_client.delete(f"/api/v1/admin/users/{new_user_id}", headers=headers)).status_code == 204
++    after = await anon_client.get("/api/v1/admin/users", headers=headers)
++    assert user_email not in [u["email"] for u in after.json()]
+diff --git a/mes_src/backend/tests/test_security_hardening.py b/mes_src/backend/tests/test_security_hardening.py
+new file mode 100644
+index 0000000..814345a
+--- /dev/null
++++ b/mes_src/backend/tests/test_security_hardening.py
+@@ -0,0 +1,356 @@
++"""Security hardening of the native sign-in: no hard-coded passwords, server-side checks on every request, lock-out,
++production configuration guard, security headers. These tests use a fake user directory, so they need no database."""
++
++from __future__ import annotations
++
++import pathlib
++import re
++import time
++import uuid
++from datetime import timedelta
++from types import SimpleNamespace
++
++import jwt
++import pytest
++from httpx import ASGITransport, AsyncClient
++
++from app.core import security
++from app.core.config import Settings, get_settings
++from app.core.errors import AppException
++from app.core.login_guard import LoginGuard, login_guard
++from app.main import create_application
++from app.services.user_service import ALL_ADMIN_ROLES, UserService
++
++BACKEND = pathlib.Path(__file__).resolve().parents[1]
++
++
++def _user(**kw):
++    base = dict(
++        id=uuid.uuid4(), email="eng@example.test", full_name="Eng One", role="ENGINEER", roles=["ENGINEER"],
++        department="Engineering", is_active=True, must_change_password=False,
++        hashed_password=security.hash_password("Correct-Horse-9"),
++    )
++    base.update(kw)
++    return SimpleNamespace(**base)
++
++
++def _native_token(user, *, roles=None, exp=3600, secret=None):
++    settings = get_settings()
++    now = int(time.time())
++    payload = {
++        "sub": str(user.id), "email": user.email, "aud": "authenticated", "iat": now, "exp": now + exp,
++        "app_metadata": {"vspl_roles": roles or user.roles},
++        "user_metadata": {"full_name": user.full_name},
++    }
++    return jwt.encode(payload, secret or settings.SECRET_KEY, algorithm="HS256")
++
++
++@pytest.fixture
++def directory(monkeypatch):
++    """A fake user table behind UserService (no database)."""
++    users: dict[uuid.UUID, SimpleNamespace] = {}
++
++    async def get_by_id(db, user_id):
++        return users.get(user_id)
++
++    async def get_by_email(db, email):
++        return next((u for u in users.values() if u.email == email.lower().strip()), None)
++
++    monkeypatch.setattr(UserService, "get_by_id", staticmethod(get_by_id))
++    monkeypatch.setattr(UserService, "get_by_email", staticmethod(get_by_email))
++    login_guard.reset()
++    return users
++
++
++@pytest.fixture
++async def api():
++    app = create_application()
++    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
++        yield client
++
++
++def _bearer(token):
++    return {"Authorization": f"Bearer {token}"}
++
++
++# --- no secrets in source -------------------------------------------------------------------------------------
++
++def test_no_hard_coded_passwords_remain_in_the_source():
++    offenders = []
++    for path in (BACKEND / "app").rglob("*.py"):
++        text = path.read_text(encoding="utf-8")
++        if "Vijdat" in text or re.search(r'"password"\s*:\s*"[^"]{6,}"', text):
++            offenders.append(str(path.relative_to(BACKEND)))
++    assert offenders == []
++
++
++# --- hashing and password rules --------------------------------------------------------------------------------
++
++def test_new_hashes_use_the_current_iteration_count_and_old_ones_are_upgraded():
++    h = security.hash_password("Abcdefghij1")
++    assert h.split("$")[1] == str(security.PBKDF2_ITERATIONS) and security.verify_password("Abcdefghij1", h)
++    assert security.needs_rehash(h) is False
++    old = "pbkdf2_sha256$100000$" + "00" * 16 + "$" + "00" * 32
++    assert security.needs_rehash(old) is True and security.needs_rehash("garbage") is False
++
++
++@pytest.mark.parametrize(
++    "password,ok",
++    [("short1A", False), ("alllowercase123", False), ("ALLUPPERCASE123", False), ("NoDigitsHereAtAll", False),
++     ("Abcdefghij1", True), ("Tr0ub4dor-and-3", True)],
++)
++def test_password_policy(password, ok):
++    assert (security.password_policy_error(password) is None) is ok
++
++
++def test_password_may_not_contain_the_email_name():
++    assert security.password_policy_error("Rajesh-Kumar-2026", "rajesh.kumar@example.com") is None  # "rajesh.kumar" != "Rajesh-Kumar"
++    assert security.password_policy_error("MyRajeshKumar77x", "rajeshkumar@example.com") is not None
++
++
++def test_tokens_have_a_bounded_lifetime_issuer_and_issue_time():
++    token = security.create_access_token({"sub": "x"})
++    claims = jwt.decode(token, get_settings().SECRET_KEY, algorithms=["HS256"], options={"verify_aud": False})
++    assert claims["iss"] == "vspl-mes" and "iat" in claims
++    assert 0 < claims["exp"] - claims["iat"] <= get_settings().ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 5
++    assert get_settings().ACCESS_TOKEN_EXPIRE_MINUTES <= 1440
++
++
++# --- the user record decides, on every request -----------------------------------------------------------------
++
++async def test_active_user_is_authenticated_from_the_directory(api, directory):
++    user = _user()
++    directory[user.id] = user
++    res = await api.get("/api/v1/auth/me", headers=_bearer(_native_token(user)))
++    assert res.status_code == 200 and res.json()["email"] == "eng@example.test"
++
++
++async def test_deactivated_or_deleted_account_stops_working_at_once(api, directory):
++    user = _user()
++    directory[user.id] = user
++    token = _native_token(user)
++    assert (await api.get("/api/v1/auth/me", headers=_bearer(token))).status_code == 200
++    user.is_active = False
++    res = await api.get("/api/v1/auth/me", headers=_bearer(token))
++    assert res.status_code == 401
++    del directory[user.id]
++    assert (await api.get("/api/v1/auth/me", headers=_bearer(token))).status_code == 401
++
++
++async def test_token_cannot_grant_roles_the_record_does_not_have(api, directory):
++    user = _user(role="ENGINEER", roles=["ENGINEER"])
++    directory[user.id] = user
++    token = _native_token(user, roles=["ADMIN", "CEO"])  # a token claiming more than the record
++    res = await api.get("/api/v1/admin/users", headers=_bearer(token))
++    assert res.status_code == 403  # roles come from the directory, not from the token
++
++
++async def test_temporary_password_blocks_everything_except_changing_it(api, directory):
++    user = _user(must_change_password=True)
++    directory[user.id] = user
++    h = _bearer(_native_token(user))
++    assert (await api.get("/api/v1/auth/me", headers=h)).status_code == 200
++    blocked = await api.get("/api/v1/parts", headers=h)
++    assert blocked.status_code == 403 and "PASSWORD_CHANGE_REQUIRED" in blocked.text
++    assert (await api.get("/api/v1/admin/users", headers=h)).status_code == 403
++
++
++async def test_expired_forged_and_foreign_tokens_are_401_not_503(api, directory):
++    user = _user()
++    directory[user.id] = user
++    assert (await api.get("/api/v1/auth/me", headers=_bearer(_native_token(user, exp=-30)))).status_code == 401
++    assert (await api.get("/api/v1/auth/me", headers=_bearer(_native_token(user, secret="another-secret-key-0123456789abcdef")))).status_code == 401
++    assert (await api.get("/api/v1/auth/me", headers=_bearer("not-a-token"))).status_code == 401
++    assert (await api.get("/api/v1/auth/me")).status_code == 401
++
++
++# --- sign-in lock-out ------------------------------------------------------------------------------------------
++
++class _FakeDb:
++    def __init__(self):
++        self.commits = 0
++
++    async def commit(self):
++        self.commits += 1
++
++    async def refresh(self, obj):
++        pass
++
++
++async def test_account_is_locked_after_repeated_wrong_passwords_even_for_the_right_one(directory):
++    user = _user()
++    directory[user.id] = user
++    db = _FakeDb()
++    limit = get_settings().LOGIN_MAX_FAILURES
++    for _ in range(limit):
++        with pytest.raises(AppException) as exc:
++            await UserService.authenticate(db, user.email, "wrong-password-1A")
++        assert exc.value.status_code == 401
++    with pytest.raises(AppException) as locked:
++        await UserService.authenticate(db, user.email, "Correct-Horse-9")  # right password, still refused
++    assert locked.value.status_code == 401 and locked.value.code == "INVALID_CREDENTIALS"
++
++
++async def test_successful_sign_in_clears_the_counter_and_upgrades_old_hashes(directory):
++    old = "pbkdf2_sha256$1000$" + "ab" * 16 + "$"
++    import hashlib
++
++    old += hashlib.pbkdf2_hmac("sha256", b"Correct-Horse-9", bytes.fromhex("ab" * 16), 1000).hex()
++    user = _user(hashed_password=old)
++    directory[user.id] = user
++    db = _FakeDb()
++    for _ in range(get_settings().LOGIN_MAX_FAILURES - 1):
++        with pytest.raises(AppException):
++            await UserService.authenticate(db, user.email, "wrong-password-1A")
++    res = await UserService.authenticate(db, user.email, "Correct-Horse-9")
++    assert res.access_token and security.needs_rehash(user.hashed_password) is False and db.commits == 1
++    for _ in range(get_settings().LOGIN_MAX_FAILURES - 1):  # counter was reset: still not locked
++        with pytest.raises(AppException):
++            await UserService.authenticate(db, user.email, "wrong-password-1A")
++    assert (await UserService.authenticate(db, user.email, "Correct-Horse-9")).access_token
++
++
++async def test_unknown_email_and_wrong_password_look_the_same(directory):
++    user = _user()
++    directory[user.id] = user
++    db = _FakeDb()
++    with pytest.raises(AppException) as a:
++        await UserService.authenticate(db, "nobody@example.test", "Whatever-123x")
++    with pytest.raises(AppException) as b:
++        await UserService.authenticate(db, user.email, "Whatever-123x")
++    assert (a.value.status_code, a.value.code, a.value.message) == (b.value.status_code, b.value.code, b.value.message)
++
++
++def test_lock_expires_after_the_lockout_window():
++    guard = LoginGuard()
++    for i in range(3):
++        guard.record_failure("a@b.c", "", max_failures=3, lockout_seconds=60, now=1000 + i)
++    assert guard.is_locked("a@b.c", "", now=1010) is True
++    assert guard.is_locked("a@b.c", "", now=1070) is False
++    assert guard.is_locked("other@b.c", "", now=1010) is False
++
++
++# --- administrator safeguards ----------------------------------------------------------------------------------
++
++async def test_last_admin_and_self_cannot_be_deactivated_or_deleted(directory):
++    admin = _user(email="boss@example.test", role="ADMIN", roles=ALL_ADMIN_ROLES)
++    other = _user(email="other@example.test", role="ADMIN", roles=ALL_ADMIN_ROLES)
++    directory[admin.id] = admin
++
++    class Db(_FakeDb):
++        async def execute(self, stmt):
++            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [u for u in directory.values() if u.is_active and u.role == "ADMIN"]))
++
++        async def delete(self, obj):
++            pass
++
++    db = Db()
++    with pytest.raises(AppException) as e1:
++        await UserService.toggle_status(db, admin.id, False, actor_id=str(admin.id))
++    assert e1.value.code == "CANNOT_DEACTIVATE_SELF"
++    with pytest.raises(AppException) as e2:
++        await UserService.toggle_status(db, admin.id, False, actor_id=str(other.id))
++    assert e2.value.code == "LAST_ADMIN"
++    with pytest.raises(AppException) as e3:
++        await UserService.delete_user(db, admin.id, actor_id=str(admin.id))
++    assert e3.value.code == "CANNOT_DELETE_SELF"
++    directory[other.id] = other  # now there are two active admins: another admin may deactivate one
++    res = await UserService.toggle_status(db, admin.id, False, actor_id=str(other.id))
++    assert res.is_active is False
++
++
++async def test_unknown_role_is_rejected_when_creating_a_user(directory):
++    from app.schemas.user import AdminUserCreate
++
++    with pytest.raises(AppException) as exc:
++        await UserService.create_user(_FakeDb(), AdminUserCreate(full_name="Some One", email="x@example.test", role="SUPERUSER"))
++    assert exc.value.code == "INVALID_ROLE" and exc.value.status_code == 422
++
++
++async def test_changing_password_enforces_the_policy_and_a_different_password(directory):
++    from app.schemas.user import ChangePasswordRequest
++
++    user = _user()
++    directory[user.id] = user
++    db = _FakeDb()
++    for bad in ("weakpass123", "Correct-Horse-9"):
++        with pytest.raises(AppException) as exc:
++            await UserService.change_password(db, user.id, ChangePasswordRequest(current_password="Correct-Horse-9", new_password=bad))
++        assert exc.value.code == "WEAK_PASSWORD"
++    user.must_change_password = True
++    out = await UserService.change_password(db, user.id, ChangePasswordRequest(current_password="Correct-Horse-9", new_password="Brand-New-Pass-42"))
++    assert out.must_change_password is False and security.verify_password("Brand-New-Pass-42", user.hashed_password)
++
++
++# --- bootstrap: create-if-missing only ------------------------------------------------------------------------
++
++class _BootDb(_FakeDb):
++    def __init__(self):
++        super().__init__()
++        self.added = []
++
++    def add(self, obj):
++        self.added.append(obj)
++
++
++async def test_bootstrap_never_touches_existing_accounts_and_needs_a_secret(directory, monkeypatch):
++    settings = get_settings()
++    existing = _user(email="boss@example.test", role="ENGINEER", is_active=False, must_change_password=False)
++    directory[existing.id] = existing
++    before = existing.hashed_password
++
++    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_EMAILS", "boss@example.test,new.admin@example.test")
++    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_PASSWORD", None)
++    db = _BootDb()
++    await UserService.bootstrap_admins(db)
++    assert db.added == [] and db.commits == 0  # no secret: nothing created
++
++    from pydantic import SecretStr
++
++    monkeypatch.setattr(settings, "BOOTSTRAP_ADMIN_PASSWORD", SecretStr("Temp-Secret-From-Vault-1"))
++    await UserService.bootstrap_admins(db)
++    assert [u.email for u in db.added] == ["new.admin@example.test"]  # only the missing one
++    created = db.added[0]
++    assert created.role == "ADMIN" and created.must_change_password is True and security.verify_password("Temp-Secret-From-Vault-1", created.hashed_password)
++    assert (existing.hashed_password, existing.role, existing.is_active) == (before, "ENGINEER", False)
++
++
++# --- production configuration guard and docs ------------------------------------------------------------------
++
++def _settings(**kw):
++    base = dict(ENVIRONMENT="production", SECRET_KEY="x" * 40, CORS_ORIGINS="https://mes.example.test", AUTH_REQUIRED=True, DEBUG=False)
++    base.update(kw)
++    return Settings(_env_file=None, **base)
++
++
++def test_production_refuses_unsafe_settings():
++    assert _settings().production_problems() == []
++    assert any("SECRET_KEY" in p for p in _settings(SECRET_KEY="short").production_problems())
++    assert any("SECRET_KEY" in p for p in _settings(SECRET_KEY="vspl_insecure_default_key_change_in_production_environment").production_problems())
++    assert any("CORS" in p for p in _settings(CORS_ORIGINS="*").production_problems())
++    assert any("AUTH_REQUIRED" in p for p in _settings(AUTH_REQUIRED=False).production_problems())
++    assert any("DEBUG" in p for p in _settings(DEBUG=True).production_problems())
++    assert Settings(_env_file=None, ENVIRONMENT="development").production_problems() == []
++
++
++def test_api_documentation_is_off_in_production_even_with_debug():
++    assert _settings().openapi_enabled is False
++    assert _settings(DEBUG=True).openapi_enabled is False
++    assert _settings(ENABLE_API_DOCS=True).openapi_enabled is True
++    assert Settings(_env_file=None, ENVIRONMENT="development").openapi_enabled is True
++
++
++def test_application_will_not_start_with_unsafe_production_settings(monkeypatch):
++    unsafe = _settings(CORS_ORIGINS="*")
++    monkeypatch.setattr("app.main.get_settings", lambda: unsafe)
++    with pytest.raises(RuntimeError, match="Refusing to start in production"):
++        create_application()
++
++
++# --- headers --------------------------------------------------------------------------------------------------
++
++async def test_responses_carry_security_headers_and_api_is_not_cached(api):
++    res = await api.get("/api/v1/auth/me")
++    assert res.status_code == 401
++    assert res.headers["x-content-type-options"] == "nosniff" and res.headers["x-frame-options"] == "DENY"
++    assert res.headers["cache-control"] == "no-store" and "referrer-policy" in res.headers
+diff --git a/mes_base/frontend/next.config.mjs b/mes_src/frontend/next.config.mjs
+index d2b6820..b754f84 100644
+--- a/mes_base/frontend/next.config.mjs
++++ b/mes_src/frontend/next.config.mjs
+@@ -7,6 +7,26 @@ const nextConfig = {
+   typescript: {
+     ignoreBuildErrors: false,
+   },
++  poweredByHeader: false,
++  async headers() {
++    return [
++      {
++        source: "/:path*",
++        headers: [
++          { key: "X-Content-Type-Options", value: "nosniff" },
++          { key: "X-Frame-Options", value: "DENY" },
++          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
++          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
++          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
++          { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'" },
++        ],
++      },
++      {
++        source: "/api/backend/:path*",
++        headers: [{ key: "Cache-Control", value: "no-store" }],
++      },
++    ];
++  },
+   async rewrites() {
+     return [
+       {
+diff --git a/mes_base/frontend/src/app/change-password/page.tsx b/mes_src/frontend/src/app/change-password/page.tsx
+index 8d504dc..aecb872 100644
+--- a/mes_base/frontend/src/app/change-password/page.tsx
++++ b/mes_src/frontend/src/app/change-password/page.tsx
+@@ -27,8 +27,8 @@ function ChangePasswordForm() {
+     e.preventDefault();
+     setError(null);
+ 
+-    if (newPassword.length < 8) {
+-      setError("New password must be at least 8 characters long.");
++    if (newPassword.length < 10 || !/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
++      setError("New password must be at least 10 characters with upper-case, lower-case and a number.");
+       return;
+     }
+ 
+@@ -116,9 +116,9 @@ function ChangePasswordForm() {
+               <input
+                 type="password"
+                 required
+-                minLength={8}
++                minLength={10}
+                 autoComplete="new-password"
+-                placeholder="Minimum 8 characters"
++                placeholder="At least 10 characters, upper and lower case, a number"
+                 value={newPassword}
+                 onChange={(e) => setNewPassword(e.target.value)}
+                 className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+@@ -135,7 +135,7 @@ function ChangePasswordForm() {
+               <input
+                 type="password"
+                 required
+-                minLength={8}
++                minLength={10}
+                 autoComplete="new-password"
+                 placeholder="Re-enter your new password"
+                 value={confirmPassword}

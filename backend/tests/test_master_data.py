@@ -235,4 +235,5 @@ def test_item_update_permissions(
 
     # Authorized roles -> 200
     assert client.put(f"/api/v1/items/{item.id}", json=payload, headers=management_headers).status_code == 200
-    assert client.put(f"/api/v1/items/{item.id}", json=payload, headers=admin_headers).status_code == 200
+    # Admin prohibited from master data modification under AH-13 least-privilege
+    assert client.put(f"/api/v1/items/{item.id}", json=payload, headers=admin_headers).status_code == 403

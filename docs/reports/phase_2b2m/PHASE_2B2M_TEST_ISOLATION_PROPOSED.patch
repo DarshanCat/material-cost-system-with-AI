@@ -1,0 +1,281 @@
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index db0668b..e45eda2 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -14,6 +14,12 @@ from fastapi.testclient import TestClient
+ os.environ["ENVIRONMENT"] = "test"
+ os.environ["AUTH_PROVIDER"] = "dev"
+ os.environ["SECRET_KEY"] = "test-only-secret-key-not-for-any-real-environment"
++# Fail-closed database isolation: the application engine (app.db.session) is built at import time from
++# settings, which would otherwise read backend/.env. Force an in-memory database (never setdefault, so a
++# value already in the shell cannot win) and drop libpq-style variables. See tests/isolation_guard.py.
++os.environ["DATABASE_URL"] = "sqlite:///:memory:"
++for _var in ("POSTGRES_SERVER", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"):
++    os.environ.pop(_var, None)
+ 
+ # Ensure backend root is on sys.path
+ backend_path = Path(__file__).resolve().parents[1]
+@@ -27,6 +33,11 @@ from app.db.session import get_db
+ from app.db.seed import seed_reference_data
+ from app.core.auth import DEV_USERS, issue_dev_token
+ from app.core.security import UserRole
++from app.db.session import engine as _APP_ENGINE
++from isolation_guard import assert_safe_test_target
++
++# Abort the whole run (collection stops) if the application engine points anywhere but a permitted test target.
++assert_safe_test_target(_APP_ENGINE.url)
+ 
+ 
+ # Isolated in-memory engine explicitly for unit tests
+@@ -156,3 +167,4 @@ def pg_session_factory():
+         yield PgSessionLocal
+     finally:
+         pg_engine.dispose()
++
+diff --git a/backend/tests/test_audit_findings_remediation.py b/backend/tests/test_audit_findings_remediation.py
+index 93f4a5a..edac173 100644
+--- a/backend/tests/test_audit_findings_remediation.py
++++ b/backend/tests/test_audit_findings_remediation.py
+@@ -573,26 +573,6 @@ def test_security_admin_item_requests_maker_checker_enforced(db_session: Session
+     assert "Self-approval violation" in exc_info.value.detail
+ 
+ 
+-# =========================================================================
+-# Strict Primary Database Invariants Preservation
+-# =========================================================================
+-
+-def test_live_primary_database_ledger_invariants_preserved():
+-    """
+-    Confirms zero database mutations during test run:
+-    - Exactly 43 stock ledger entries.
+-    - Exactly 116,979.0000 mixed UOM delta.
+-    - Alembic version remains 007_opening_val_versioning.
+-    """
+-    db = SessionLocal()
+-    try:
+-        count = db.execute(select(func.count(StockLedgerEntry.id))).scalar()
+-        assert count == 43, f"Primary ledger count mutated! Expected 43, found {count}"
+-
+-        delta = db.execute(select(func.sum(StockLedgerEntry.quantity_delta))).scalar()
+-        assert delta == Decimal("116979.0000"), f"Primary ledger delta mutated! Expected 116,979.0000, found {delta}"
+-
+-        ver = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
+-        assert ver == "007_opening_val_versioning", f"Alembic version mutated! Expected 007_opening_val_versioning, found {ver}"
+-    finally:
+-        db.close()
++# The primary-database ledger invariants (43 entries, 116,979.0000 mixed-UOM delta, revision 007) are no
++# longer a pytest test: a unit test run must never open a session on the primary database. Run
++# scripts/verify_primary_ledger_invariants.py explicitly instead (read-only, needs an explicit URL and flag).
+diff --git a/backend/tests/test_authoritative_costing_engine.py b/backend/tests/test_authoritative_costing_engine.py
+index fea9aa3..563839f 100644
+--- a/backend/tests/test_authoritative_costing_engine.py
++++ b/backend/tests/test_authoritative_costing_engine.py
+@@ -283,25 +283,5 @@ def test_historical_unsupported_heats_status_fin_dec_06():
+     assert any("HISTORICAL_EXCEPTION" in a for a in measures.anomalies)
+ 
+ 
+-def test_live_primary_database_ledger_invariants():
+-    """
+-    Guarantees the strict primary database preservation invariants:
+-    - Exactly 43 stock ledger entries.
+-    - Exactly 116,979.0000 delta across mixed UOMs (never reported as single-UOM kg).
+-    - Current alembic migration version is 007_opening_val_versioning.
+-    """
+-    db = SessionLocal()
+-    try:
+-        # 1. Verify ledger count
+-        total_count = db.execute(select(func.count(StockLedgerEntry.id))).scalar()
+-        assert total_count == 43, f"Expected exactly 43 ledger entries, got {total_count}"
+-
+-        # 2. Verify numerical delta sum across entries
+-        delta_sum = db.execute(select(func.sum(StockLedgerEntry.quantity_delta))).scalar()
+-        assert delta_sum == Decimal("116979.0000"), f"Expected delta sum 116,979.0000, got {delta_sum}"
+-
+-        # 3. Verify alembic version table
+-        version_num = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
+-        assert version_num == "007_opening_val_versioning", f"Expected revision 007_opening_val_versioning, got {version_num}"
+-    finally:
+-        db.close()
++# The primary-database invariant check moved to scripts/verify_primary_ledger_invariants.py (opt-in,
++# read-only); see tests/isolation_guard.py for why tests may not touch the application database URL.
+diff --git a/backend/tests/isolation_guard.py b/backend/tests/isolation_guard.py
+new file mode 100644
+index 0000000..e7779d0
+--- /dev/null
++++ b/backend/tests/isolation_guard.py
+@@ -0,0 +1,49 @@
++"""
++Fail-closed database isolation for the test suite.
++
++The only database targets a test run may use are:
++  * an in-memory SQLite database, or
++  * the disposable PostgreSQL test database 127.0.0.1:55432/vspl_mm_test.
++
++Anything else (any remote host, Supabase, the UAT sandbox, the primary database) is refused. The check
++parses the URL; it never matches substrings, and error messages never include credentials.
++"""
++
++from __future__ import annotations
++
++from sqlalchemy.engine import URL, make_url
++
++ALLOWED_PG_HOST = "127.0.0.1"
++ALLOWED_PG_PORT = 55432
++ALLOWED_PG_DATABASE = "vspl_mm_test"
++
++
++class UnsafeTestDatabase(RuntimeError):
++    pass
++
++
++def _describe(url: URL) -> str:
++    return f"{url.get_backend_name()}://{url.host or ''}:{url.port or ''}/{url.database or ''}"
++
++
++def assert_safe_test_target(raw_url: "str | URL") -> None:
++    url = make_url(raw_url) if isinstance(raw_url, str) else raw_url
++    backend = url.get_backend_name()
++
++    if backend == "sqlite":
++        if url.database in (None, "", ":memory:"):
++            return
++        raise UnsafeTestDatabase(f"Refusing file-based SQLite test database: {_describe(url)}")
++
++    if backend == "postgresql":
++        host = (url.host or "").lower()
++        if "supabase" in host:
++            raise UnsafeTestDatabase(f"Refusing Supabase host in a test run: {_describe(url)}")
++        if (host, url.port, url.database) == (ALLOWED_PG_HOST, ALLOWED_PG_PORT, ALLOWED_PG_DATABASE):
++            return
++        raise UnsafeTestDatabase(
++            f"Refusing PostgreSQL target {_describe(url)}; tests may only use "
++            f"{ALLOWED_PG_HOST}:{ALLOWED_PG_PORT}/{ALLOWED_PG_DATABASE}."
++        )
++
++    raise UnsafeTestDatabase(f"Refusing unsupported database backend: {_describe(url)}")
+diff --git a/backend/tests/test_isolation_guard.py b/backend/tests/test_isolation_guard.py
+new file mode 100644
+index 0000000..155b0a1
+--- /dev/null
++++ b/backend/tests/test_isolation_guard.py
+@@ -0,0 +1,52 @@
++"""Tests for the fail-closed test database isolation."""
++
++import pytest
++
++from isolation_guard import UnsafeTestDatabase, assert_safe_test_target
++
++
++@pytest.mark.parametrize(
++    "url",
++    [
++        "sqlite:///:memory:",
++        "sqlite://",
++        "postgresql+psycopg://u:p@127.0.0.1:55432/vspl_mm_test",
++    ],
++)
++def test_allowed_targets_pass(url):
++    assert_safe_test_target(url)
++
++
++@pytest.mark.parametrize(
++    "url",
++    [
++        "postgresql+psycopg://u:p@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres",
++        "postgresql+psycopg://u:p@db.fake-supabase.invalid:5432/postgres",
++        "postgresql+psycopg://u:p@127.0.0.1:5434/vspl_mm_uat_sandbox",
++        "postgresql+psycopg://u:p@127.0.0.1:5439/vspl_material_management",
++        "postgresql+psycopg://u:p@127.0.0.1:55432/postgres",
++        "postgresql+psycopg://u:p@localhost:55432/vspl_mm_test",
++        "postgresql+psycopg://u:p@10.0.0.5:55432/vspl_mm_test",
++        "sqlite:///some_file.db",
++        "mysql+pymysql://u:p@127.0.0.1:3306/x",
++    ],
++)
++def test_unsafe_targets_are_refused_without_leaking_credentials(url):
++    with pytest.raises(UnsafeTestDatabase) as exc:
++        assert_safe_test_target(url)
++    assert ":p@" not in str(exc.value)
++    assert "u:p" not in str(exc.value)
++
++
++def test_application_engine_is_isolated_in_every_run():
++    """The module-level engine created at import time must be a permitted target."""
++    from app.db.session import SessionLocal
++
++    assert_safe_test_target(SessionLocal.kw["bind"].url)
++
++
++def test_dotenv_database_url_cannot_leak_into_the_run():
++    """A DATABASE_URL in backend/.env must not win over the forced test target."""
++    from app.core.config import settings
++
++    assert_safe_test_target(settings.sync_database_url)
+diff --git a/backend/scripts/verify_primary_ledger_invariants.py b/backend/scripts/verify_primary_ledger_invariants.py
+new file mode 100644
+index 0000000..8849626
+--- /dev/null
++++ b/backend/scripts/verify_primary_ledger_invariants.py
+@@ -0,0 +1,62 @@
++"""
++Opt-in, read-only check of the primary ledger invariants (formerly two pytest tests).
++
++It never reads backend/.env. The target must be passed explicitly in PRIMARY_READONLY_URL and the run
++must be confirmed with --confirm-read-only-primary. Every statement runs in a read-only transaction.
++Only host, port and database are printed, never credentials.
++
++  set PRIMARY_READONLY_URL=...   (PowerShell: $env:PRIMARY_READONLY_URL = "...")
++  python scripts/verify_primary_ledger_invariants.py --confirm-read-only-primary
++"""
++
++import argparse
++import os
++import sys
++from decimal import Decimal
++
++from sqlalchemy import create_engine, text
++from sqlalchemy.engine import make_url
++
++EXPECTED_COUNT = 43
++EXPECTED_DELTA = Decimal("116979.0000")  # mixed-UOM arithmetic sum, never a kilogram total
++EXPECTED_REVISION = "007_opening_val_versioning"
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--confirm-read-only-primary", action="store_true")
++    args = parser.parse_args()
++    if not args.confirm_read_only_primary:
++        print("Refusing to run without --confirm-read-only-primary.")
++        return 2
++    raw = os.environ.get("PRIMARY_READONLY_URL")
++    if not raw:
++        print("PRIMARY_READONLY_URL is not set; this script never falls back to backend/.env.")
++        return 2
++
++    url = make_url(raw)
++    print(f"Target (read-only): {url.host}:{url.port}/{url.database}")
++    engine = create_engine(url, connect_args={"options": "-c default_transaction_read_only=on"})
++    with engine.connect() as conn:
++        conn.execute(text("SET TRANSACTION READ ONLY"))
++        count = conn.execute(text("SELECT count(*) FROM stock_ledger_entries")).scalar_one()
++        delta = conn.execute(text("SELECT sum(quantity_delta) FROM stock_ledger_entries")).scalar_one()
++        revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
++        conn.rollback()
++
++    problems = []
++    if count != EXPECTED_COUNT:
++        problems.append(f"ledger entries {count}, expected {EXPECTED_COUNT}")
++    if delta != EXPECTED_DELTA:
++        problems.append(f"mixed-UOM delta {delta}, expected {EXPECTED_DELTA}")
++    if revision != EXPECTED_REVISION:
++        problems.append(f"revision {revision}, expected {EXPECTED_REVISION}")
++    if problems:
++        print("INVARIANT CHECK FAILED: " + "; ".join(problems))
++        return 1
++    print("Invariants hold: 43 ledger entries, mixed-UOM delta 116,979.0000, revision 007.")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
