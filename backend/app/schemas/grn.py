@@ -94,6 +94,7 @@ class GRNResponse(BaseModel):
     lines: List[GRNLineItemResponse] = []
     audit_logs: List[GRNAuditLogResponse] = []
     validation_warnings: List[str] = []
+    quality_required: bool = True
     quality_document_number: Optional[str] = None
     quality_inspection_status: Optional[str] = None
     quality_inspection_notes: Optional[str] = None

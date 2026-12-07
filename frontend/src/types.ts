@@ -297,6 +297,7 @@ export interface GRN {
   audit_logs: AuditLog[];
   validation_warnings?: string[];
   // Quality Inspection & Certification
+  quality_required?: boolean;
   quality_document_number?: string | null;
   quality_inspection_status?: 'PENDING' | 'PASSED' | 'REJECTED' | 'CONDITIONALLY_ACCEPTED' | null;
   quality_inspection_notes?: string | null;

@@ -49,7 +49,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
   const canApproveGRN = hasPermission(currentRole, 'receipt:approve');
   const canQualityGRN = hasPermission(currentRole, 'receipt:quality');
   const canPayGRN = hasPermission(currentRole, 'payment:record');
-  const qaAccepted = (g: GRN) => g.quality_inspection_status === 'PASSED' || g.quality_inspection_status === 'CONDITIONALLY_ACCEPTED';
+  const qaAccepted = (g: GRN) => g.quality_required === false || g.quality_inspection_status === 'PASSED' || g.quality_inspection_status === 'CONDITIONALLY_ACCEPTED';
   const [actionError, setActionError] = useState<string | null>(null);
   const [grns, setGrns] = useState<GRN[]>([]);
   const [rejectionGrns, setRejectionGrns] = useState<RejectionGrnRow[]>([]);
@@ -574,7 +574,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
                           <Send size={12} /> Submit
                         </button>
                       )}
-                      {grn.status === 'SUBMITTED' && canQualityGRN && (
+                      {grn.status === 'SUBMITTED' && canQualityGRN && grn.quality_required !== false && (
                         <button
                           className="erp-btn btn-sm btn-primary flex items-center gap-1"
                           onClick={() => openQualityDecision(grn)}
@@ -589,7 +589,7 @@ export const GRNManagementView: React.FC<GRNManagementViewProps> = ({ currentRol
                             className="erp-btn btn-sm btn-success flex items-center gap-1"
                             onClick={() => handleAction(grn.id, 'approve')}
                             disabled={!qaAccepted(grn)}
-                            title={qaAccepted(grn) ? 'Approve and add the material to stock' : 'Waiting for the Quality team to pass this GRN'}
+                            title={qaAccepted(grn) ? 'Approve and add the material to stock' : 'Waiting for the Quality team to pass this GRN (raw materials only)'}
                           >
                             <ShieldCheck size={12} /> Approve
                           </button>

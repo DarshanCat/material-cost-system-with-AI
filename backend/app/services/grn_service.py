@@ -33,6 +33,20 @@ from app.services.document_number_service import (
 )
 
 
+def grn_needs_quality(grn: GRNHeader) -> bool:
+    """Quality inspects raw materials only. A GRN needs Quality sign-off when any line is a raw material
+    (heat-traceable) or an item not yet classified; GRNs of consumables, moulding/lining material and
+    non-foundry items go straight to approval."""
+    from app.services.item_nomenclature import resolve_effective_reconciliation_category, RECON_NON_HEAT_SPECIFIC
+    for line in grn.lines:
+        item = line.material_item
+        if item is None:
+            return True
+        if resolve_effective_reconciliation_category(item.item_code, item.category) != RECON_NON_HEAT_SPECIFIC:
+            return True
+    return False
+
+
 def generate_grn_number(db: Session, receipt_date: date) -> str:
     """Generates sequential document number: GRN-YYYYMMDD-XXXX."""
     return generate_document_number(db, DocumentType.GRN, receipt_date)
@@ -216,7 +230,7 @@ def _approve_grn(db: Session, grn_id: int, actor_id: str, comments: Optional[str
             detail=f"Cannot approve GRN in status '{grn.status}'. Must be SUBMITTED first.",
         )
 
-    if settings.GRN_QA_REQUIRED and grn.quality_inspection_status not in QA_ACCEPTED:
+    if settings.GRN_QA_REQUIRED and grn_needs_quality(grn) and grn.quality_inspection_status not in QA_ACCEPTED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -268,6 +282,11 @@ def record_quality_inspection(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Only a SUBMITTED GRN can be inspected (this one is '{grn.status}').",
+        )
+    if not grn_needs_quality(grn):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Quality inspects raw materials only. This GRN has no raw-material items, so it goes straight to approval.",
         )
     if grn.created_by == actor_id:
         raise HTTPException(
