@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import type { StockBalance, StockLedgerEntry, UOMStockSummary, UserRole } from '../types';
 import { apiFetch } from '../api/client';
+import { PriceHistoryChart } from './PriceHistoryChart';
 
 interface LiveInventoryDashboardProps {
   currentRole: UserRole;
@@ -21,6 +22,8 @@ export const LiveInventoryDashboard: React.FC<LiveInventoryDashboardProps> = () 
   const [asOfDate, setAsOfDate] = useState<string>('');
   const [selectedItemHistory, setSelectedItemHistory] = useState<StockLedgerEntry[] | null>(null);
   const [selectedItemName, setSelectedItemName] = useState<string>('');
+  const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
+  const [historyTab, setHistoryTab] = useState<'journal' | 'price'>('journal');
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
 
   const fetchBalances = async () => {
@@ -61,6 +64,8 @@ export const LiveInventoryDashboard: React.FC<LiveInventoryDashboardProps> = () 
 
   const fetchItemHistory = async (itemId: number, itemName: string, itemCode: string) => {
     setHistoryLoading(true);
+    setSelectedItemId(itemId);
+    setHistoryTab('journal');
     setSelectedItemName(`${itemCode} - ${itemName}`);
     try {
       const res = await apiFetch(`/api/v1/ledger/entries?material_item_id=${itemId}&size=100`);
@@ -248,7 +253,13 @@ export const LiveInventoryDashboard: React.FC<LiveInventoryDashboardProps> = () 
               <button className="close-btn" onClick={() => setSelectedItemHistory(null)}>✕</button>
             </div>
             <div className="modal-body">
-              {historyLoading ? (
+              <div className="price-chart-tabs">
+                <button className={`erp-btn ${historyTab === 'journal' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setHistoryTab('journal')}>Movements</button>
+                <button className={`erp-btn ${historyTab === 'price' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setHistoryTab('price')}>Price per kg graph</button>
+              </div>
+              {historyTab === 'price' && selectedItemId !== null ? (
+                <PriceHistoryChart materialItemId={selectedItemId} />
+              ) : historyLoading ? (
                 <div className="p-4 text-center">Loading ledger entries...</div>
               ) : selectedItemHistory.length === 0 ? (
                 <div className="p-4 text-center text-slate-500">No journal entries recorded for this material.</div>
@@ -262,6 +273,8 @@ export const LiveInventoryDashboard: React.FC<LiveInventoryDashboardProps> = () 
                         <th>Movement Type</th>
                         <th>Delta</th>
                         <th>UOM</th>
+                        <th>Rate / kg</th>
+                        <th>Vendor</th>
                         <th>Source Doc #</th>
                         <th>Type</th>
                         <th>Posted By</th>
@@ -282,6 +295,10 @@ export const LiveInventoryDashboard: React.FC<LiveInventoryDashboardProps> = () 
                             </span>
                           </td>
                           <td>{e.uom_code}</td>
+                          <td className="font-mono font-semibold">
+                            {e.rate_per_kg != null ? Number(e.rate_per_kg).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                          </td>
+                          <td>{e.vendor_name || '—'}</td>
                           <td className="font-mono font-medium">{e.source_document_number}</td>
                           <td><span className="badge">{e.source_document_type}</span></td>
                           <td>{e.posted_by}</td>

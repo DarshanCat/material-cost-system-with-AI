@@ -32,6 +32,11 @@ class StockLedgerEntryResponse(BaseModel):
     posted_by: str
     reversal_of_entry_id: Optional[int] = None
     created_at: datetime
+    # Inward GRN receipts only (None for every other movement)
+    rate_per_uom: Optional[Decimal] = None
+    rate_per_kg: Optional[Decimal] = None
+    vendor_name: Optional[str] = None
+    po_reference: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -77,3 +82,25 @@ class PaginatedLedgerEntriesResponse(BaseModel):
     total: int
     page: int
     size: int
+
+
+class PurchasePricePoint(BaseModel):
+    grn_id: int
+    grn_number: str
+    receipt_date: date
+    vendor_name: Optional[str] = None
+    po_reference: Optional[str] = None
+    quantity: Decimal
+    uom_code: Optional[str] = None
+    rate_per_uom: Optional[Decimal] = None
+    rate_per_kg: Optional[Decimal] = None
+
+
+class PurchasePriceHistoryResponse(BaseModel):
+    material_item_id: int
+    item_code: str
+    item_name: str
+    points: List[PurchasePricePoint]
+    min_rate_per_kg: Optional[Decimal] = None
+    max_rate_per_kg: Optional[Decimal] = None
+    latest_rate_per_kg: Optional[Decimal] = None

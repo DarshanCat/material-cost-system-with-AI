@@ -675,6 +675,32 @@ export interface StockLedgerEntry {
   posted_by: string;
   reversal_of_entry_id?: number | null;
   created_at: string;
+  rate_per_uom?: string | number | null;
+  rate_per_kg?: string | number | null;
+  vendor_name?: string | null;
+  po_reference?: string | null;
+}
+
+export interface PurchasePricePoint {
+  grn_id: number;
+  grn_number: string;
+  receipt_date: string;
+  vendor_name?: string | null;
+  po_reference?: string | null;
+  quantity: string | number;
+  uom_code?: string | null;
+  rate_per_uom?: string | number | null;
+  rate_per_kg?: string | number | null;
+}
+
+export interface PurchasePriceHistory {
+  material_item_id: number;
+  item_code: string;
+  item_name: string;
+  points: PurchasePricePoint[];
+  min_rate_per_kg?: string | number | null;
+  max_rate_per_kg?: string | number | null;
+  latest_rate_per_kg?: string | number | null;
 }
 
 export interface StockBalance {

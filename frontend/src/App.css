@@ -1541,3 +1541,8 @@
 .uppercase { text-transform: uppercase; }
 .italic { font-style: italic; }
 
+
+.price-chart-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.price-chart-kpis { display: flex; gap: 20px; flex-wrap: wrap; font-size: 13px; margin-bottom: 8px; }
+.price-chart-svg { width: 100%; height: auto; max-height: 260px; }
+.price-chart-tip { font-size: 12px; padding: 4px 8px; background: #eff6ff; border-radius: 4px; margin-bottom: 8px; }

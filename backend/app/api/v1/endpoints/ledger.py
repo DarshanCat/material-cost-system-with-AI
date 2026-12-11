@@ -20,7 +20,9 @@ from app.schemas.ledger import (
     UOMStockSummaryResponse,
     LedgerReversalRequest,
     PaginatedLedgerEntriesResponse,
+    PurchasePriceHistoryResponse,
 )
+from app.services.purchase_price_service import purchase_price_history, receipt_prices_for_entries
 from app.services.ledger_service import (
     get_material_stock_balance,
     get_batch_material_stock_balances,
@@ -31,7 +33,8 @@ from app.services.ledger_service import (
 router = APIRouter()
 
 
-def _serialize_ledger_entry(entry: StockLedgerEntry) -> StockLedgerEntryResponse:
+def _serialize_ledger_entry(entry: StockLedgerEntry, price: Optional[dict] = None) -> StockLedgerEntryResponse:
+    price = price or {}
     return StockLedgerEntryResponse(
         id=entry.id,
         entry_number=entry.entry_number,
@@ -54,6 +57,10 @@ def _serialize_ledger_entry(entry: StockLedgerEntry) -> StockLedgerEntryResponse
         posted_by=entry.posted_by,
         reversal_of_entry_id=entry.reversal_of_entry_id,
         created_at=entry.created_at,
+        rate_per_uom=price.get("rate_per_uom"),
+        rate_per_kg=price.get("rate_per_kg"),
+        vendor_name=price.get("vendor_name"),
+        po_reference=price.get("po_reference"),
     )
 
 
@@ -229,11 +236,32 @@ def list_stock_ledger_entries(
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     
     entries = db.execute(query.offset((page - 1) * size).limit(size)).scalars().unique().all()
+    prices = receipt_prices_for_entries(db, entries)
     return PaginatedLedgerEntriesResponse(
-        items=[_serialize_ledger_entry(e) for e in entries],
+        items=[_serialize_ledger_entry(e, prices.get(e.id)) for e in entries],
         total=total,
         page=page,
         size=size,
+    )
+
+
+@router.get("/price-history/{material_item_id}", response_model=PurchasePriceHistoryResponse)
+def get_purchase_price_history(
+    material_item_id: int,
+    db: Session = Depends(get_db),
+    _user: AuthenticatedUser = Depends(require_permission(Permission.LEDGER_READ)),
+):
+    """Per-kg purchase price of every approved receipt of a material, oldest first (for the price graph)."""
+    item = db.get(MaterialItem, material_item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Material item not found.")
+    points = purchase_price_history(db, material_item_id)
+    rates = [p["rate_per_kg"] for p in points if p["rate_per_kg"] is not None]
+    return PurchasePriceHistoryResponse(
+        material_item_id=item.id, item_code=item.item_code, item_name=item.name, points=points,
+        min_rate_per_kg=min(rates) if rates else None,
+        max_rate_per_kg=max(rates) if rates else None,
+        latest_rate_per_kg=rates[-1] if rates else None,
     )
 
 
@@ -244,7 +272,7 @@ def get_ledger_entry_by_id(entry_id: int, db: Session = Depends(get_db),
     entry = db.get(StockLedgerEntry, entry_id)
     if not entry:
         raise HTTPException(status_code=404, detail="Stock ledger entry not found.")
-    return _serialize_ledger_entry(entry)
+    return _serialize_ledger_entry(entry, receipt_prices_for_entries(db, [entry]).get(entry.id))
 
 
 @router.post("/entries/{entry_id}/reverse", response_model=StockLedgerEntryResponse)
